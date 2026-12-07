@@ -125,14 +125,9 @@ fn install_macos() -> Result<String, String> {
 			</dict>
 			<key>NSMessage</key>
 			<string>runWorkflowAsService</string>
-			<key>NSRequiredContext</key>
-			<dict>
-				<key>NSApplicationIdentifier</key>
-				<string>com.apple.finder</string>
-			</dict>
 			<key>NSSendFileTypes</key>
 			<array>
-				<string>public.data</string>
+				<string>public.item</string>
 			</array>
 		</dict>
 	</array>
@@ -201,7 +196,10 @@ fn install_macos() -> Result<String, String> {
 				<key>ActionParameters</key>
 				<dict>
 					<key>COMMAND_STRING</key>
-					<string>"$HOME/.local/bin/craftdrop" "$@"</string>
+					<string>BIN="/Applications/CraftDrop.app/Contents/MacOS/craftdrop"
+[ -x "$BIN" ] || BIN="$HOME/.local/bin/craftdrop"
+nohup "$BIN" "$@" &gt;/dev/null 2&gt;&amp;1 &amp;
+exit 0</string>
 					<key>CheckedForUserDefaultShell</key>
 					<true/>
 					<key>inputMethod</key>
@@ -323,19 +321,6 @@ fn install_macos() -> Result<String, String> {
 	<dict/>
 	<key>workflowMetaData</key>
 	<dict>
-		<key>applicationBundleID</key>
-		<string>com.apple.finder</string>
-		<key>applicationBundleIDsByPath</key>
-		<dict>
-			<key>/System/Library/CoreServices/Finder.app</key>
-			<string>com.apple.finder</string>
-		</dict>
-		<key>applicationPath</key>
-		<string>/System/Library/CoreServices/Finder.app</string>
-		<key>applicationPaths</key>
-		<array>
-			<string>/System/Library/CoreServices/Finder.app</string>
-		</array>
 		<key>inputTypeIdentifier</key>
 		<string>com.apple.Automator.fileSystemObject</string>
 		<key>outputTypeIdentifier</key>
@@ -344,10 +329,6 @@ fn install_macos() -> Result<String, String> {
 		<integer>15</integer>
 		<key>processesInput</key>
 		<false/>
-		<key>serviceApplicationBundleID</key>
-		<string>com.apple.finder</string>
-		<key>serviceApplicationPath</key>
-		<string>/System/Library/CoreServices/Finder.app</string>
 		<key>serviceInputTypeIdentifier</key>
 		<string>com.apple.Automator.fileSystemObject</string>
 		<key>serviceOutputTypeIdentifier</key>
@@ -484,4 +465,137 @@ fn uninstall_windows() -> Result<String, String> {
         .status();
 
     Ok("Windows sağ tık ve SendTo entegrasyonu kaldırıldı.".to_string())
+}
+
+#[cfg(target_os = "macos")]
+const MACOS_LAUNCH_AGENT_LABEL: &str = "dev.hzkucuk.craftdrop";
+
+pub fn is_autostart_enabled() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        crate::mailcraft::home_dir()
+            .map(|h| {
+                h.join("Library")
+                    .join("LaunchAgents")
+                    .join(format!("{}.plist", MACOS_LAUNCH_AGENT_LABEL))
+                    .exists()
+            })
+            .unwrap_or(false)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::process::Command;
+        Command::new("reg")
+            .args([
+                "query",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                "/v",
+                "CraftDrop",
+            ])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        false
+    }
+}
+
+pub fn set_autostart(enabled: bool) -> Result<String, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let home = crate::mailcraft::home_dir()
+            .ok_or_else(|| "HOME dizini bulunamadı.".to_string())?;
+        let agents_dir = home.join("Library").join("LaunchAgents");
+        let plist_path = agents_dir.join(format!("{}.plist", MACOS_LAUNCH_AGENT_LABEL));
+
+        if !enabled {
+            if plist_path.exists() {
+                fs::remove_file(&plist_path)
+                    .map_err(|e| format!("LaunchAgent silinemedi: {}", e))?;
+            }
+            return Ok("Açılışta otomatik başlatma kapatıldı.".to_string());
+        }
+
+        fs::create_dir_all(&agents_dir)
+            .map_err(|e| format!("LaunchAgents klasörü oluşturulamadı: {}", e))?;
+
+        let app_bin = std::path::PathBuf::from("/Applications/CraftDrop.app/Contents/MacOS/craftdrop");
+        let exe_path = if app_bin.is_file() {
+            app_bin
+        } else {
+            env::current_exe().unwrap_or_else(|_| home.join(".local/bin/craftdrop"))
+        };
+
+        let plist = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>{label}</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>{exe}</string>
+		<string>--tray</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<false/>
+</dict>
+</plist>
+"#,
+            label = MACOS_LAUNCH_AGENT_LABEL,
+            exe = exe_path.display()
+        );
+        fs::write(&plist_path, plist)
+            .map_err(|e| format!("LaunchAgent yazılamadı: {}", e))?;
+        Ok("Açılışta menü çubuğunda otomatik başlatma açıldı.".to_string())
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::process::Command;
+        if !enabled {
+            let _ = Command::new("reg")
+                .args([
+                    "delete",
+                    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                    "/v",
+                    "CraftDrop",
+                    "/f",
+                ])
+                .status();
+            return Ok("Açılışta otomatik başlatma kapatıldı.".to_string());
+        }
+        let exe = env::current_exe()
+            .map_err(|e| format!("Program yolu alınamadı: {}", e))?;
+        let val = format!("\"{}\" --tray", exe.to_string_lossy());
+        let status = Command::new("reg")
+            .args([
+                "add",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                "/v",
+                "CraftDrop",
+                "/t",
+                "REG_SZ",
+                "/d",
+                &val,
+                "/f",
+            ])
+            .status()
+            .map_err(|e| format!("Kayıt defteri güncellenemedi: {}", e))?;
+        if !status.success() {
+            return Err("Açılışta başlatma kaydı eklenemedi.".to_string());
+        }
+        Ok("Açılışta sistem tepsisinde otomatik başlatma açıldı.".to_string())
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = enabled;
+        Err("Bu platformda otomatik başlatma desteklenmiyor.".to_string())
+    }
 }

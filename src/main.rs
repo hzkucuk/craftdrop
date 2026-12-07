@@ -3,6 +3,7 @@
 mod eml;
 mod gui;
 mod install;
+mod logger;
 mod mailcraft;
 
 use clap::{Parser, Subcommand};
@@ -44,6 +45,10 @@ struct Cli {
     /// Custom subject when using --combined
     #[arg(short, long)]
     subject: Option<String>,
+
+    /// Start minimized in the menu bar / system tray (used for Start at Login)
+    #[arg(long)]
+    tray: bool,
 }
 
 #[derive(Subcommand, Debug)]
@@ -57,10 +62,13 @@ enum Commands {
 }
 
 fn main() -> ExitCode {
+    logger::init_panic_hook();
+
     // macOS LaunchServices may pass a `-psn_...` argument when double-clicking CraftDrop.app
     let filtered_args: Vec<String> = std::env::args()
         .filter(|a| !a.starts_with("-psn_"))
         .collect();
+    logger::info(&format!("CraftDrop v{} başlatıldı. args={:?}", env!("CARGO_PKG_VERSION"), filtered_args));
     let cli = Cli::parse_from(filtered_args);
 
     match cli.command {
@@ -131,9 +139,10 @@ fn run_drop(cli: Cli) -> ExitCode {
         .collect();
 
     if valid_files.is_empty() {
-        return match gui::run_setup_gui() {
+        return match gui::run_setup_gui(cli.tray) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
+                logger::error(&format!("Setup GUI hatası: {}", e));
                 eprintln!("Hata: {}", e);
                 ExitCode::FAILURE
             }
@@ -149,6 +158,7 @@ fn run_drop(cli: Cli) -> ExitCode {
     match gui::run_gui(valid_files) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
+            logger::error(&format!("Drop GUI hatası: {}", e));
             eprintln!("Hata: {}", e);
             ExitCode::FAILURE
         }

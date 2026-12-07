@@ -19,7 +19,8 @@ It brings classic Microsoft Outlook's *"drag a file straight into a mail folder"
 - **Multi-File Support:** Select multiple PDFs or documents at once and choose:
   - **Separate items** (each file becomes its own entry named after the file), or
   - **Single combined item** (custom subject with all selected files attached).
-- **Fast Searchable Picker (`egui`):** Filter folders in real time by folder name, account email, or protocol (`POP`, `IMAP`). Remembers your last used folder and supports `Enter` to drop / `Esc` to cancel.
+- **Account & Folder Tree View + Recent Paths:** Collapsible account/folder hierarchy with instant search, decoded UTF-8 folder names, and a **Recent Folders** quick-pick list (remembers your last 8 used paths).
+- **Menu Bar / System Tray & Start at Login:** Optional menu bar / system tray icon with native multi-file picker, window drag-and-drop, Start at Login toggle, and built-in diagnostic log viewer.
 - **One-Command OS Right-Click Integration:**
   - **macOS:** Finder **Right-Click › Quick Actions › CraftDrop — MailCraft Klasörüne Aktar**
   - **Windows:** Explorer **Right-Click › Send to › CraftDrop (MailCraft)** (multi-file) & **Right-Click › CraftDrop** (single file, no admin rights required).

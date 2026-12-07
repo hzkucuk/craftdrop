@@ -1,6 +1,6 @@
 [package]
 name = "craftdrop"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 description = "Drop PDFs and files directly into MailCraft folders (POP, IMAP, JMAP, Exchange, Local) without sending emails — macOS & Windows right-click integration."
 license = "MIT"
@@ -15,8 +15,10 @@ clap = { version = "4.5", features = ["derive"] }
 directories = "5.0"
 eframe = "0.29"
 mime_guess = "2.0"
+rfd = "0.15"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+tray-icon = "0.19"
 unicode-normalization = "0.1"
 uuid = { version = "1.11", features = ["v4"] }
 

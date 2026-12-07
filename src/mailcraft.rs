@@ -130,25 +130,68 @@ pub struct FolderChoice {
     pub protocol: Protocol,
     pub folder_path: String,
     pub folder_name: String,
+    pub display_path: String,
     pub total: u64,
 }
 
 impl FolderChoice {
     pub fn display_path(&self) -> &str {
-        if self.folder_path.contains('/') {
-            &self.folder_path
-        } else if !self.folder_name.is_empty() {
-            &self.folder_name
-        } else {
-            &self.folder_path
-        }
+        &self.display_path
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Decode IMAP Modified UTF-7 (RFC 3501 §5.1.3) folder paths into readable UTF-8.
+pub fn decode_imap_utf7(input: &str) -> String {
+    use base64::engine::general_purpose::STANDARD_NO_PAD;
+    use base64::Engine;
+
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+
+    while i < bytes.len() {
+        if bytes[i] == b'&' {
+            if let Some(rel_end) = bytes[i + 1..].iter().position(|&b| b == b'-') {
+                let end = i + 1 + rel_end;
+                if rel_end == 0 {
+                    out.push('&');
+                } else {
+                    let b64: String = input[i + 1..end].replace(',', "/");
+                    if let Ok(raw) = STANDARD_NO_PAD.decode(&b64) {
+                        let utf16: Vec<u16> = raw
+                            .chunks_exact(2)
+                            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+                            .collect();
+                        out.push_str(&String::from_utf16_lossy(&utf16));
+                    } else {
+                        out.push_str(&input[i..=end]);
+                    }
+                }
+                i = end + 1;
+                continue;
+            }
+        }
+        if let Some(ch) = input[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LastChoice {
     pub account_id: String,
     pub folder_path: String,
+}
+
+const MAX_RECENT_CHOICES: usize = 8;
+
+fn recent_choices_file() -> Option<PathBuf> {
+    ProjectDirs::from("dev", "hzkucuk", "craftdrop")
+        .map(|d| d.cache_dir().join("recent_choices.json"))
 }
 
 fn last_choice_file() -> Option<PathBuf> {
@@ -156,22 +199,40 @@ fn last_choice_file() -> Option<PathBuf> {
         .map(|d| d.cache_dir().join("last_choice.json"))
 }
 
-pub fn load_last_choice() -> Option<LastChoice> {
-    let path = last_choice_file()?;
-    let text = fs::read_to_string(path).ok()?;
-    serde_json::from_str(&text).ok()
+pub fn load_recent_choices() -> Vec<LastChoice> {
+    if let Some(path) = recent_choices_file() {
+        if let Ok(text) = fs::read_to_string(&path) {
+            if let Ok(list) = serde_json::from_str::<Vec<LastChoice>>(&text) {
+                return list;
+            }
+        }
+    }
+    // Migrate single legacy last_choice.json if present
+    if let Some(path) = last_choice_file() {
+        if let Ok(text) = fs::read_to_string(&path) {
+            if let Ok(single) = serde_json::from_str::<LastChoice>(&text) {
+                return vec![single];
+            }
+        }
+    }
+    Vec::new()
 }
 
 pub fn save_last_choice(account_id: &str, folder_path: &str) {
-    if let Some(path) = last_choice_file() {
+    let entry = LastChoice {
+        account_id: account_id.to_string(),
+        folder_path: folder_path.to_string(),
+    };
+    let mut list = load_recent_choices();
+    list.retain(|item| item != &entry);
+    list.insert(0, entry);
+    list.truncate(MAX_RECENT_CHOICES);
+
+    if let Some(path) = recent_choices_file() {
         if let Some(parent) = path.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        let payload = LastChoice {
-            account_id: account_id.to_string(),
-            folder_path: folder_path.to_string(),
-        };
-        if let Ok(text) = serde_json::to_string_pretty(&payload) {
+        if let Ok(text) = serde_json::to_string_pretty(&list) {
             let _ = fs::write(path, text);
         }
     }
@@ -257,6 +318,7 @@ pub struct McpClient {
 
 impl McpClient {
     pub fn connect(cli_path: &Path) -> Result<Self, String> {
+        crate::logger::info(&format!("MCP bağlanıyor: {}", cli_path.display()));
         let mut cmd = Command::new(cli_path);
         cmd.arg("mcp")
             .stdin(Stdio::piped())
@@ -444,6 +506,14 @@ impl McpClient {
             .map(|p| p.to_string_lossy().into_owned())
             .collect();
 
+        crate::logger::info(&format!(
+            "file.addToFolder çağrılıyor: account={}, folder={}, protocol={}, files={:?}",
+            account_id,
+            folder_path,
+            protocol.badge(),
+            paths
+        ));
+
         let (is_err, text) = self.call_tool(
             "execute_command",
             json!({
@@ -457,6 +527,7 @@ impl McpClient {
         )?;
 
         if is_err {
+            crate::logger::error(&format!("file.addToFolder hatası: {}", text));
             return Err(if text.is_empty() {
                 "MailCraft klasöre ekleme sırasında hata verdi.".to_string()
             } else {
@@ -464,9 +535,30 @@ impl McpClient {
             });
         }
 
-        // For remote-synced accounts (IMAP/JMAP/Exchange), MailCraft queues the server upload
-        // automatically inside the running app; for POP/Local it is written directly locally.
-        let _ = protocol;
+        crate::logger::info(&format!("file.addToFolder başarılı: {}", text));
+
+        // For remote-synced accounts (IMAP/JMAP/Exchange), trigger immediate folder sync
+        // so the newly added item uploads and appears right away.
+        if matches!(
+            protocol,
+            Protocol::Imap | Protocol::Jmap | Protocol::Exchange
+        ) {
+            crate::logger::info(&format!(
+                "folder.sync tetikleniyor: account={}, folder={}",
+                account_id, folder_path
+            ));
+            let _ = self.call_tool(
+                "execute_command",
+                json!({
+                    "command": "folder.sync",
+                    "params": {
+                        "account": account_id,
+                        "folder": folder_path
+                    }
+                }),
+            );
+        }
+
         Ok(text)
     }
 }
@@ -519,6 +611,13 @@ pub fn build_folder_choices(accounts: &[AccountInfo]) -> Vec<FolderChoice> {
             if folder_path.is_empty() {
                 continue;
             }
+            let display_path = if folder_path.contains('/') {
+                decode_imap_utf7(&folder_path)
+            } else if !f.name.is_empty() {
+                f.name.clone()
+            } else {
+                decode_imap_utf7(&folder_path)
+            };
             choices.push(FolderChoice {
                 account_id: acc.account.clone(),
                 account_label: acc.display_name(),
@@ -526,6 +625,7 @@ pub fn build_folder_choices(accounts: &[AccountInfo]) -> Vec<FolderChoice> {
                 protocol,
                 folder_path,
                 folder_name: f.name,
+                display_path,
                 total: f.total,
             });
         }
@@ -563,26 +663,9 @@ pub fn schedule_temp_cleanup(tmp_dir: &Path) {
     }
 }
 
-/// Show a lightweight native desktop notification when transfer succeeds.
+/// Record transfer success (avoiding `osascript display notification`, which opens Script Editor when clicked on macOS).
 pub fn notify_success(title: &str, body: &str) {
-    #[cfg(target_os = "macos")]
-    {
-        let script = r#"
-on run argv
-    display notification (item 2 of argv) with title (item 1 of argv)
-end run
-"#;
-        let _ = Command::new("osascript")
-            .args(["-e", script, title, body])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (title, body);
-    }
+    crate::logger::info(&format!("Bildirim: {} — {}", title, body));
 }
 
 #[cfg(test)]

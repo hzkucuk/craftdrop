@@ -19,7 +19,8 @@ Klasik Microsoft Outlook'taki *"dosyayı doğrudan klasöre sürükle-bırak"* d
 - **Tek Seferde Çoklu Dosya:** Finder veya Windows Explorer'da birden fazla PDF/dosya seçip:
   - **Ayrı kayıtlar** olarak (her dosya kendi adıyla ayrı bir öğe), veya
   - **Tek kayıt** altında (özel başlık + tüm dosyalar ek olarak) aktarabilirsiniz.
-- **Anlık Klasör Arama:** Yerel Rust penceresinde (`egui`) klasör adı, e-posta veya protokol (`POP`, `IMAP`) yazarak anında filtreleme; son kullandığınız klasörü hatırlar (`Enter` ile aktar, `Esc` ile kapat).
+- **Hesap & Klasör Ağaç Görünümü (Tree View) + Son Kullanılanlar:** Açılır-kapanır hesap ve alt klasör ağacı, anlık arama, okunaklı Türkçe klasör adları ve son kullanılan **8 klasör yolunu** hatırlayan hızlı seçim bölümü.
+- **Menü Çubuğu / Sistem Tepsisi & Açılışta Başlat:** Menü çubuğu simgesi, yerel dosya seçici, pencereye sürükle-bırak, **Açılışta Başlat** ayarı ve dahili log görüntüleyici.
 - **Tek Komutla Sağ Tık Kurulumu:**
   - **macOS:** Finder **Sağ Tık › Hızlı İşlemler › CraftDrop — MailCraft Klasörüne Aktar**
   - **Windows:** Explorer **Sağ Tık › Gönder (Send to) › CraftDrop (MailCraft)** (çoklu dosya) ve **Sağ Tık › CraftDrop** (tek dosya, yönetici izni gerektirmez).
