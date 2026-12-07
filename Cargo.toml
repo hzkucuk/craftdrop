@@ -1,0 +1,26 @@
+[package]
+name = "craftdrop"
+version = "0.1.0"
+edition = "2021"
+description = "Drop PDFs and files directly into MailCraft folders (POP, IMAP, JMAP, Exchange, Local) without sending emails — macOS & Windows right-click integration."
+license = "MIT"
+repository = "https://github.com/hzkucuk/craftdrop"
+keywords = ["mailcraft", "email", "eml", "macos", "windows"]
+categories = ["command-line-utilities", "gui"]
+
+[dependencies]
+base64 = "0.22"
+chrono = "0.4"
+clap = { version = "4.5", features = ["derive"] }
+directories = "5.0"
+eframe = "0.29"
+mime_guess = "2.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+unicode-normalization = "0.1"
+uuid = { version = "1.11", features = ["v4"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

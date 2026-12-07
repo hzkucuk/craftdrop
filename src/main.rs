@@ -1,0 +1,245 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod eml;
+mod gui;
+mod install;
+mod mailcraft;
+
+use clap::{Parser, Subcommand};
+use eml::{build_eml_files, BundleMode};
+use mailcraft::{
+    build_folder_choices, find_mailcraft_cli, save_last_choice, schedule_temp_cleanup, McpClient,
+};
+use std::fs;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use uuid::Uuid;
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "craftdrop",
+    version,
+    about = "Drop PDFs and files directly into MailCraft folders (POP, IMAP, JMAP, Exchange, Local) without sending emails."
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Commands>,
+
+    /// Files to drop into a MailCraft folder (opens folder picker GUI unless --account and --folder are provided)
+    #[arg(value_name = "FILE")]
+    files: Vec<PathBuf>,
+
+    /// Target account ID or email (enables headless CLI mode when paired with --folder)
+    #[arg(short, long)]
+    account: Option<String>,
+
+    /// Target folder path (e.g., "Faturalar" or "Inbox/Projects")
+    #[arg(short, long)]
+    folder: Option<String>,
+
+    /// Combine all selected files into a single record with multiple attachments
+    #[arg(short, long)]
+    combined: bool,
+
+    /// Custom subject when using --combined
+    #[arg(short, long)]
+    subject: Option<String>,
+}
+
+#[derive(Subcommand, Debug)]
+enum Commands {
+    /// List MailCraft accounts and folders with auto-detected protocols (POP, IMAP, etc.)
+    Accounts,
+    /// Install OS right-click integration (macOS Finder Quick Action / Windows SendTo & Context Menu)
+    Install,
+    /// Remove OS right-click integration
+    Uninstall,
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+
+    match cli.command {
+        Some(Commands::Install) => match install::install() {
+            Ok(msg) => {
+                println!("{}", msg);
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("Hata: {}", e);
+                ExitCode::FAILURE
+            }
+        },
+        Some(Commands::Uninstall) => match install::uninstall() {
+            Ok(msg) => {
+                println!("{}", msg);
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("Hata: {}", e);
+                ExitCode::FAILURE
+            }
+        },
+        Some(Commands::Accounts) => run_list_accounts(),
+        None => run_drop(cli),
+    }
+}
+
+fn run_list_accounts() -> ExitCode {
+    let Some(cli_path) = find_mailcraft_cli() else {
+        eprintln!("Hata: mailcraft-cli bulunamadı.");
+        return ExitCode::FAILURE;
+    };
+    let mut client = match McpClient::connect(&cli_path) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("Hata: {}", e);
+            return ExitCode::FAILURE;
+        }
+    };
+    match client.list_accounts() {
+        Ok(accounts) => {
+            for acc in &accounts {
+                println!(
+                    "[{}] {} (id: {})",
+                    acc.protocol().badge(),
+                    acc.display_name(),
+                    acc.account
+                );
+                for f in &acc.folders {
+                    println!("   └─ {}  (path: {}, {} öğe)", f.name, f.path, f.total);
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("Hata: {}", e);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_drop(cli: Cli) -> ExitCode {
+    let valid_files: Vec<PathBuf> = cli
+        .files
+        .into_iter()
+        .filter(|p| p.is_file())
+        .collect();
+
+    if valid_files.is_empty() {
+        eprintln!("Kullanım: craftdrop <DOSYA...>  veya  craftdrop install");
+        return ExitCode::FAILURE;
+    }
+
+    // Headless CLI mode if --account and --folder are provided
+    if let (Some(acc_query), Some(folder_query)) = (cli.account, cli.folder) {
+        return run_headless(valid_files, &acc_query, &folder_query, cli.combined, cli.subject);
+    }
+
+    // Native GUI mode
+    match gui::run_gui(valid_files) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("Hata: {}", e);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_headless(
+    files: Vec<PathBuf>,
+    account_query: &str,
+    folder_query: &str,
+    combined: bool,
+    subject: Option<String>,
+) -> ExitCode {
+    let Some(cli_path) = find_mailcraft_cli() else {
+        eprintln!("Hata: mailcraft-cli bulunamadı.");
+        return ExitCode::FAILURE;
+    };
+
+    let mut client = match McpClient::connect(&cli_path) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("Hata: {}", e);
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let accounts = match client.list_accounts() {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("Hata: {}", e);
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let choices = build_folder_choices(&accounts);
+    let q_acc = account_query.to_lowercase();
+    let q_folder = folder_query.to_lowercase();
+
+    let Some(target) = choices.iter().find(|c| {
+        (c.account_id.to_lowercase() == q_acc || c.email.to_lowercase() == q_acc)
+            && (c.folder_path.to_lowercase() == q_folder
+                || c.folder_name.to_lowercase() == q_folder)
+    }) else {
+        eprintln!(
+            "Hata: Hesap '{}' içinde '{}' klasörü bulunamadı.",
+            account_query, folder_query
+        );
+        return ExitCode::FAILURE;
+    };
+
+    let tmp_dir = std::env::temp_dir().join(format!("craftdrop_{}", Uuid::new_v4().simple()));
+    if let Err(e) = fs::create_dir_all(&tmp_dir) {
+        eprintln!("Hata: Geçici klasör oluşturulamadı: {}", e);
+        return ExitCode::FAILURE;
+    }
+
+    let mode = if combined {
+        BundleMode::Combined
+    } else {
+        BundleMode::Separate
+    };
+
+    let eml_paths = match build_eml_files(
+        &files,
+        mode,
+        &target.email,
+        subject.as_deref(),
+        &tmp_dir,
+    ) {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = fs::remove_dir_all(&tmp_dir);
+            eprintln!("Hata: {}", e);
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let res = client.add_to_folder(
+        &target.account_id,
+        &target.folder_path,
+        &eml_paths,
+        target.protocol,
+    );
+    schedule_temp_cleanup(&tmp_dir);
+
+    match res {
+        Ok(_) => {
+            save_last_choice(&target.account_id, &target.folder_path);
+            println!(
+                "Başarılı: {} dosya → {} / {} [{}]",
+                files.len(),
+                target.account_label,
+                target.display_path(),
+                target.protocol.badge()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("Hata: {}", e);
+            ExitCode::FAILURE
+        }
+    }
+}
