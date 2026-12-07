@@ -67,6 +67,14 @@ EOF
 # Standard Applications symlink for drag-and-drop DMG install
 ln -s /Applications "$STAGING/Applications"
 
+# Optional Developer ID code signing (Hardened Runtime + Secure Timestamp)
+if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
+  echo "Signing CraftDrop.app with: $CODESIGN_IDENTITY"
+  codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$APP_DIR/Contents/MacOS/craftdrop"
+  codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$APP_DIR"
+  codesign --verify --deep --strict --verbose=2 "$APP_DIR"
+fi
+
 rm -f "$OUT_DMG"
 hdiutil create \
   -volname "CraftDrop ${VERSION}" \
@@ -74,5 +82,18 @@ hdiutil create \
   -ov \
   -format UDZO \
   "$OUT_DMG"
+
+if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
+  echo "Signing DMG with: $CODESIGN_IDENTITY"
+  codesign --force --timestamp --sign "$CODESIGN_IDENTITY" "$OUT_DMG"
+  codesign --verify --verbose=2 "$OUT_DMG"
+fi
+
+if [[ -n "${NOTARY_PROFILE:-}" ]]; then
+  echo "Submitting DMG for Apple notarization (profile: $NOTARY_PROFILE)..."
+  xcrun notarytool submit "$OUT_DMG" --keychain-profile "$NOTARY_PROFILE" --wait
+  xcrun stapler staple "$OUT_DMG"
+  xcrun stapler validate "$OUT_DMG"
+fi
 
 echo "Created DMG: $OUT_DMG"
