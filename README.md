@@ -1,64 +1,125 @@
 # CraftDrop
 
-**CraftDrop**, PDF ve diğer dosyaları **e-posta göndermeden** doğrudan **MailCraft** klasörlerine (POP, IMAP, JMAP, Exchange ve yerel `.mailcraft` arşivleri) aktarmanızı sağlayan, Rust ile yazılmış hafif ve çapraz platform (macOS & Windows) bir sağ tık aracıdır.
+[![CI](https://github.com/hzkucuk/craftdrop/actions/workflows/ci.yml/badge.svg)](https://github.com/hzkucuk/craftdrop/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Klasik Outlook'taki *"dosyayı doğrudan klasöre sürükle-bırak"* deneyimini MailCraft'a getirir.
+> **🇹🇷 Türkçe dokümantasyon için:** [README.tr.md](README.tr.md)
 
-## Özellikler
+**CraftDrop** is a lightweight, cross-platform (macOS & Windows) desktop and CLI tool written in Rust that lets you drop PDFs and any other files **directly into [MailCraft](https://mailcraft.dev/) folders without sending an email**.
 
-- **Otomatik Protokol Algılama:** MailCraft hesaplarınızı (`POP`, `IMAP`, `JMAP`, `Exchange`, `Yerel`) otomatik algılar ve protokol etiketleriyle listeler.
-  - **POP / Yerel:** Dosyayı doğrudan yerel MailCraft klasörüne ekler.
-  - **IMAP / JMAP / Exchange:** Dosyayı klasöre ekler ve sunucu eşitlemesi için sıraya alır.
-- **Çoklu Dosya Desteği:** Tek seferde birden fazla PDF/dosya seçip:
-  - **Ayrı kayıtlar** olarak (her dosya kendi adıyla ayrı bir öğe), veya
-  - **Tek kayıt** altında (özel başlık + tüm dosyalar ek olarak) aktarabilirsiniz.
-- **Anlık Klasör Arama:** Yerel Rust GUI (`egui`/`eframe`) üzerinden klasör, hesap veya protokol adına (`POP`, `IMAP`) göre anında filtreleme; son kullanılan klasörü hatırlar.
-- **Sağ Tık Entegrasyonu (Tek Komutla Kurulum):**
-  - **macOS:** Finder **Sağ Tık › Hızlı İşlemler › CraftDrop — MailCraft Klasörüne Aktar**
-  - **Windows:** Explorer **Sağ Tık › Gönder (Send to) › CraftDrop (MailCraft)** (çoklu dosya) ve **Sağ Tık › CraftDrop** (tek dosya, yönetici izni gerektirmez).
-- **Tam UTF-8 / Türkçe Karakter Desteği:** RFC 2047 / RFC 5987 ve macOS NFC normalizasyonu ile Türkçe dosya adları bozulmadan aktarılır.
-- **Headless CLI Modu:** Script ve otomasyonlar için doğrudan komut satırından kullanılabilir.
+It brings classic Microsoft Outlook's *"drag a file straight into a mail folder"* workflow to MailCraft — with full support for **POP, IMAP, JMAP, Exchange, and Local `.mailcraft` archives**.
 
-## Ön Koşul
+---
 
-1. [MailCraft](https://mailcraft.dev/) ve `mailcraft-cli` kurulu olmalıdır.
-2. MailCraft içinde şu iznin açık olması gerekir (bir kez):
+## Features
+
+- **Automatic Protocol Detection:** Inspects your MailCraft accounts and labels each folder with its protocol badge (`POP`, `IMAP`, `JMAP`, `Exchange`, `Local`):
+  - **POP & Local:** Writes directly into your local MailCraft folder — completely offline, no email sent.
+  - **IMAP, JMAP & Exchange:** Adds the file into the folder and lets MailCraft sync it with your mail server — no email sent.
+- **Multi-File Support:** Select multiple PDFs or documents at once and choose:
+  - **Separate items** (each file becomes its own entry named after the file), or
+  - **Single combined item** (custom subject with all selected files attached).
+- **Fast Searchable Picker (`egui`):** Filter folders in real time by folder name, account email, or protocol (`POP`, `IMAP`). Remembers your last used folder and supports `Enter` to drop / `Esc` to cancel.
+- **One-Command OS Right-Click Integration:**
+  - **macOS:** Finder **Right-Click › Quick Actions › CraftDrop — MailCraft Klasörüne Aktar**
+  - **Windows:** Explorer **Right-Click › Send to › CraftDrop (MailCraft)** (multi-file) & **Right-Click › CraftDrop** (single file, no admin rights required).
+- **Full UTF-8 / International Filename Support:** RFC 2047 / RFC 5987 MIME encoding and Unicode NFC normalization keep non-ASCII filenames intact across macOS and Windows.
+- **Headless CLI Mode:** Scriptable flags for batch archiving and automation.
+
+---
+
+## How It Works
+
+```mermaid
+flowchart LR
+    A["Finder / Explorer<br/>(Select 1 or more files)"] --> B["CraftDrop<br/>(Searchable Folder Picker)"]
+    B --> C["Wrap file(s) in temp .eml<br/>(RFC 5322 / UTF-8 MIME)"]
+    C --> D["MailCraft MCP<br/>(file.addToFolder)"]
+    D --> E["POP / Local Folder<br/>(Stored locally, offline)"]
+    D --> F["IMAP / JMAP / Exchange<br/>(Added & synced to server)"]
+```
+
+No SMTP connection is ever opened and no email is ever sent. Temporary `.eml` files are automatically cleaned up in the background after MailCraft ingests them.
+
+---
+
+## Quick Start
+
+### 1. Prerequisite: Enable MailCraft AI Agents Access (One-Time)
+
+CraftDrop communicates with your running MailCraft window through `mailcraft-cli`.
+
+1. Make sure **[MailCraft](https://mailcraft.dev/)** and `mailcraft-cli` are installed.
+2. Open MailCraft and enable:
    > **File › Options › AI agents › Let AI agents use MailCraft**
 
-## Kurulum (Kaynak Koddan)
+### 2. Build & Install Right-Click Integration
 
+Requires [Rust (cargo)](https://rustup.rs/).
+
+#### macOS
 ```bash
+git clone https://github.com/hzkucuk/craftdrop.git
+cd craftdrop
 cargo build --release
 ./target/release/craftdrop install
 ```
 
-Kaldırmak için:
+#### Windows (PowerShell)
+```powershell
+git clone https://github.com/hzkucuk/craftdrop.git
+cd craftdrop
+cargo build --release
+.\target\release\craftdrop.exe install
+```
+
+> 📖 For detailed installation steps, Finder/Explorer tips, custom `mailcraft-cli` paths, and troubleshooting, see **[docs/INSTALL.md](docs/INSTALL.md)**.
+
+---
+
+## Usage
+
+### Right-Click Menu
+- **macOS:** Select one or more files in Finder → **Right-Click › Quick Actions › CraftDrop — MailCraft Klasörüne Aktar**
+- **Windows (multiple files):** Select files in Explorer → **Right-Click › Send to › CraftDrop (MailCraft)**
+- **Windows (single file):** **Right-Click › CraftDrop — MailCraft Klasörüne Aktar**
+
+### Command Line (CLI)
+
+```bash
+# Open the searchable folder picker GUI for selected files
+craftdrop invoice1.pdf invoice2.pdf
+
+# List all MailCraft accounts & folders with detected protocols
+craftdrop accounts
+
+# Headless mode: drop directly into a specific folder without opening the GUI
+craftdrop --account "user@example.com" --folder "Invoices" invoice1.pdf invoice2.pdf
+
+# Headless mode: combine multiple files into a single entry with a custom subject
+craftdrop --account "user@example.com" --folder "Invoices" --combined --subject "January Receipts" *.pdf
+```
+
+> 📖 See **[docs/USAGE.md](docs/USAGE.md)** for keyboard shortcuts, protocol details, and automation examples.
+
+---
+
+## Uninstall
 
 ```bash
 craftdrop uninstall
 ```
 
-## Kullanım
+This removes the macOS Finder Quick Action (`~/Library/Services/CraftDrop — MailCraft Klasörüne Aktar.workflow`) or the Windows `SendTo` shortcut and `HKCU` registry entry cleanly.
 
-### 1. Sağ Tık Menüsü (macOS & Windows)
-- **macOS:** Finder'da 1 veya daha fazla dosya seçin → **Sağ Tık › Hızlı İşlemler › CraftDrop — MailCraft Klasörüne Aktar**.
-- **Windows:** Explorer'da 1 veya daha fazla dosya seçin → **Sağ Tık › Gönder (Send to) › CraftDrop (MailCraft)**.
+---
 
-### 2. Komut Satırı (CLI)
-```bash
-# Arayüzü (klasör seçiciyi) açarak aktar
-craftdrop fatura1.pdf fatura2.pdf
+## Documentation
 
-# Hesapları ve klasörleri protokolleriyle listele
-craftdrop accounts
+- [Installation & Troubleshooting Guide](docs/INSTALL.md)
+- [Usage & CLI Reference](docs/USAGE.md)
+- [Türkçe README](README.tr.md)
 
-# Arayüz açmadan doğrudan hedef klasöre aktar
-craftdrop --account "hesap@ornek.com" --folder "Faturalar" fatura1.pdf fatura2.pdf
-
-# Birden fazla dosyayı tek kayıt içinde topla
-craftdrop --account "hesap@ornek.com" --folder "Faturalar" --combined --subject "Ocak Evrakları" *.pdf
-```
-
-## Lisans
+## License
 
 [MIT](LICENSE)

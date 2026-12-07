@@ -1,0 +1,43 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    strategy:
+      matrix:
+        include:
+          - os: macos-latest
+            artifact: craftdrop-macos-arm64.tar.gz
+            bin: craftdrop
+          - os: windows-latest
+            artifact: craftdrop-windows-x86_64.zip
+            bin: craftdrop.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binary
+        run: cargo build --release
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          cd target/release
+          tar -czf ../../${{ matrix.artifact }} ${{ matrix.bin }}
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Compress-Archive -Path target\release\${{ matrix.bin }} -DestinationPath ${{ matrix.artifact }}
+      - name: Upload Release Asset
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ matrix.artifact }}
+          generate_release_notes: true
