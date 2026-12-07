@@ -35,7 +35,19 @@ Klasik Microsoft Outlook'taki *"dosyayı doğrudan klasöre sürükle-bırak"* d
 2. MailCraft içinde şu izni bir kez açın:
    > **File › Options › AI agents › Let AI agents use MailCraft**
 
-### 2. Derleme ve Sağ Tık Kurulumu
+### 2. Hazır Kurulum Paketini İndirin (Önerilen)
+
+En son sürümü **[GitHub Releases](https://github.com/hzkucuk/craftdrop/releases/latest)** sayfasından indirin:
+
+- **macOS (`CraftDrop-*-macos-arm64.dmg`):**
+  1. `.dmg` dosyasını açın ve **CraftDrop.app** uygulamasını **Applications (Uygulamalar)** klasörüne sürükleyin.
+  2. **CraftDrop**'u açın ve **"Sağ Tık Menüsünü Kur"** butonuna tıklayın.
+  *(Not: İlk açılışta macOS uyarısı çıkarsa uygulamaya sağ tıklayıp **Aç** deyin.)*
+- **Windows (`CraftDrop-Setup-*-x86_64.exe`):**
+  1. Kurulum `.exe` dosyasına çift tıklayın (yönetici izni gerekmez; Türkçe ve İngilizce desteklidir).
+  2. Kurulum bittiğinde hem çoklu dosya için **Sağ Tık › Gönder (Send to) › CraftDrop (MailCraft)** hem de tek dosya için sağ tık menüsü otomatik eklenir.
+
+### Alternatif: Kaynak Koddan Derleme
 [Rust (cargo)](https://rustup.rs/) kurulu olmalıdır.
 
 #### macOS

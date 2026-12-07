@@ -57,7 +57,11 @@ enum Commands {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    // macOS LaunchServices may pass a `-psn_...` argument when double-clicking CraftDrop.app
+    let filtered_args: Vec<String> = std::env::args()
+        .filter(|a| !a.starts_with("-psn_"))
+        .collect();
+    let cli = Cli::parse_from(filtered_args);
 
     match cli.command {
         Some(Commands::Install) => match install::install() {
@@ -127,8 +131,13 @@ fn run_drop(cli: Cli) -> ExitCode {
         .collect();
 
     if valid_files.is_empty() {
-        eprintln!("Kullanım: craftdrop <DOSYA...>  veya  craftdrop install");
-        return ExitCode::FAILURE;
+        return match gui::run_setup_gui() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("Hata: {}", e);
+                ExitCode::FAILURE
+            }
+        };
     }
 
     // Headless CLI mode if --account and --folder are provided

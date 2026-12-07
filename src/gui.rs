@@ -419,3 +419,189 @@ impl eframe::App for CraftDropApp {
         });
     }
 }
+
+pub fn run_setup_gui() -> Result<(), String> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("CraftDrop — Kurulum ve Durum")
+            .with_inner_size([520.0, 420.0])
+            .with_min_inner_size([440.0, 360.0]),
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "CraftDrop Kurulum",
+        options,
+        Box::new(|_cc| Ok(Box::new(SetupApp::new()))),
+    )
+    .map_err(|e| format!("Kurulum penceresi açılamadı: {}", e))
+}
+
+struct SetupApp {
+    installed: bool,
+    install_status: Option<Result<String, String>>,
+    connection_status: Option<Result<String, String>>,
+}
+
+impl SetupApp {
+    fn new() -> Self {
+        let mut app = Self {
+            installed: crate::install::is_installed(),
+            install_status: None,
+            connection_status: None,
+        };
+        app.test_connection();
+        app
+    }
+
+    fn test_connection(&mut self) {
+        let Some(cli_path) = find_mailcraft_cli() else {
+            self.connection_status = Err(
+                "mailcraft-cli bulunamadı. MailCraft ve CLI aracının kurulu olduğundan emin olun."
+                    .to_string(),
+            )
+            .into();
+            return;
+        };
+        match McpClient::connect(&cli_path).and_then(|mut c| c.list_accounts()) {
+            Ok(accounts) => {
+                let summary = if accounts.is_empty() {
+                    "Bağlantı başarılı ancak henüz hesap bulunamadı.".to_string()
+                } else {
+                    let list: Vec<String> = accounts
+                        .iter()
+                        .map(|a| {
+                            format!(
+                                "[{}] {} ({} klasör)",
+                                a.protocol().badge(),
+                                a.display_name(),
+                                a.folders.len()
+                            )
+                        })
+                        .collect();
+                    format!("MailCraft bağlantısı hazır:\n• {}", list.join("\n• "))
+                };
+                self.connection_status = Some(Ok(summary));
+            }
+            Err(e) => {
+                self.connection_status = Some(Err(e));
+            }
+        }
+    }
+}
+
+impl eframe::App for SetupApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.heading(format!("CraftDrop v{}", env!("CARGO_PKG_VERSION")));
+            ui.label("PDF ve dosyaları e-posta göndermeden doğrudan MailCraft klasörlerine aktarın.");
+            ui.add_space(10.0);
+
+            // 1. OS Right-click integration
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.strong("1. Sağ Tık Menü Entegrasyonu:");
+                    if self.installed {
+                        ui.label(
+                            egui::RichText::new("Kurulu ✓")
+                                .strong()
+                                .color(egui::Color32::from_rgb(22, 163, 74)),
+                        );
+                    } else {
+                        ui.label(
+                            egui::RichText::new("Kurulu değil")
+                                .color(egui::Color32::from_rgb(217, 119, 6)),
+                        );
+                    }
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let install_label = if self.installed {
+                        "Yeniden Kur / Güncelle"
+                    } else {
+                        "Sağ Tık Menüsünü Kur"
+                    };
+                    if ui.button(install_label).clicked() {
+                        let res = crate::install::install();
+                        self.installed = crate::install::is_installed();
+                        self.install_status = Some(res);
+                    }
+                    if self.installed && ui.button("Kaldır").clicked() {
+                        let res = crate::install::uninstall();
+                        self.installed = crate::install::is_installed();
+                        self.install_status = Some(res);
+                    }
+                });
+                if let Some(res) = &self.install_status {
+                    ui.add_space(4.0);
+                    match res {
+                        Ok(msg) => {
+                            ui.label(
+                                egui::RichText::new(msg)
+                                    .small()
+                                    .color(egui::Color32::from_rgb(22, 163, 74)),
+                            );
+                        }
+                        Err(err) => {
+                            ui.label(
+                                egui::RichText::new(err)
+                                    .small()
+                                    .color(egui::Color32::from_rgb(239, 68, 68)),
+                            );
+                        }
+                    }
+                }
+            });
+
+            ui.add_space(10.0);
+
+            // 2. MailCraft connection check
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.strong("2. MailCraft Bağlantı Durumu");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Tekrar Test Et").clicked() {
+                            self.test_connection();
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                match &self.connection_status {
+                    Some(Ok(msg)) => {
+                        ui.label(
+                            egui::RichText::new(msg)
+                                .small()
+                                .color(egui::Color32::from_rgb(22, 163, 74)),
+                        );
+                    }
+                    Some(Err(err)) => {
+                        ui.label(
+                            egui::RichText::new(err)
+                                .small()
+                                .color(egui::Color32::from_rgb(239, 68, 68)),
+                        );
+                    }
+                    None => {
+                        ui.label("Kontrol ediliyor...");
+                    }
+                }
+            });
+
+            ui.add_space(10.0);
+            ui.label(
+                egui::RichText::new(
+                    "Kullanım: Finder'da (veya Windows Explorer'da Gönder menüsünde) bir veya birden fazla dosyaya sağ tıklayıp \"CraftDrop — MailCraft Klasörüne Aktar\" seçeneğini seçin.",
+                )
+                .small()
+                .color(egui::Color32::GRAY),
+            );
+        });
+    }
+}

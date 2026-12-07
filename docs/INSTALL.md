@@ -23,7 +23,12 @@ This guide walks you through installing **CraftDrop** on **macOS** and **Windows
 
 ## 2. Installing on macOS
 
-### Option A: Build from Source (Recommended)
+### Option A: DMG Installer (Recommended)
+1. Download `CraftDrop-*-macos-arm64.dmg` from **[GitHub Releases](https://github.com/hzkucuk/craftdrop/releases/latest)**.
+2. Open the `.dmg` and drag **CraftDrop.app** to **Applications**.
+3. Open **CraftDrop** from Applications *(right-click → Open on first launch if macOS Gatekeeper prompts)* and click **"Sağ Tık Menüsünü Kur"**.
+
+### Option B: Build from Source
 Make sure Rust is installed (`curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`), then run:
 
 ```bash
@@ -54,7 +59,12 @@ rm -f ~/.local/bin/craftdrop
 
 ## 3. Installing on Windows
 
-### Option A: Build from Source
+### Option A: Windows Setup Installer (Recommended)
+1. Download `CraftDrop-Setup-*-x86_64.exe` from **[GitHub Releases](https://github.com/hzkucuk/craftdrop/releases/latest)**.
+2. Run the installer (no administrator privileges required; supports Turkish & English).
+3. It automatically installs CraftDrop, registers **Send to › CraftDrop (MailCraft)** (multi-file) and the right-click context menu, and registers a standard entry in Windows **Installed Apps** for easy uninstallation.
+
+### Option B: Build from Source
 Install [Rust for Windows](https://rustup.rs/) (with Visual Studio C++ Build Tools), then in PowerShell:
 
 ```powershell

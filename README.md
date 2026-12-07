@@ -53,7 +53,19 @@ CraftDrop communicates with your running MailCraft window through `mailcraft-cli
 2. Open MailCraft and enable:
    > **File › Options › AI agents › Let AI agents use MailCraft**
 
-### 2. Build & Install Right-Click Integration
+### 2. Download & Install (Recommended)
+
+Download the latest installer from **[GitHub Releases](https://github.com/hzkucuk/craftdrop/releases/latest)**:
+
+- **macOS (`CraftDrop-*-macos-arm64.dmg`):**
+  1. Open the `.dmg` file and drag **CraftDrop.app** into **Applications**.
+  2. Open **CraftDrop** from Applications and click **"Sağ Tık Menüsünü Kur"** (installs the Finder Quick Action in one click).
+  *(Note: Since the app is not Apple-notarized yet, right-click `CraftDrop.app` → **Open** on first launch if macOS Gatekeeper asks.)*
+- **Windows (`CraftDrop-Setup-*-x86_64.exe`):**
+  1. Double-click the Setup `.exe` installer (no admin rights required; supports Turkish & English).
+  2. It automatically installs CraftDrop and registers both **Right-Click › Send to › CraftDrop (MailCraft)** (multi-file) and **Right-Click › CraftDrop** (single file).
+
+### Alternative: Build from Source
 
 Requires [Rust (cargo)](https://rustup.rs/).
 

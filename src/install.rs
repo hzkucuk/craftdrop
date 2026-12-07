@@ -6,6 +6,32 @@ use std::path::PathBuf;
 #[cfg(target_os = "macos")]
 const MACOS_WORKFLOW_NAME: &str = "CraftDrop — MailCraft Klasörüne Aktar.workflow";
 
+pub fn is_installed() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        crate::mailcraft::home_dir()
+            .map(|h| h.join("Library").join("Services").join(MACOS_WORKFLOW_NAME).exists())
+            .unwrap_or(false)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        env::var("APPDATA")
+            .map(|a| {
+                PathBuf::from(a)
+                    .join("Microsoft")
+                    .join("Windows")
+                    .join("SendTo")
+                    .join("CraftDrop (MailCraft).lnk")
+                    .exists()
+            })
+            .unwrap_or(false)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        false
+    }
+}
+
 pub fn install() -> Result<String, String> {
     #[cfg(target_os = "macos")]
     {

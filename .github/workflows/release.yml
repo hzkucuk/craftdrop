@@ -9,35 +9,49 @@ permissions:
   contents: write
 
 jobs:
-  build-release:
-    strategy:
-      matrix:
-        include:
-          - os: macos-latest
-            artifact: craftdrop-macos-arm64.tar.gz
-            bin: craftdrop
-          - os: windows-latest
-            artifact: craftdrop-windows-x86_64.zip
-            bin: craftdrop.exe
-    runs-on: ${{ matrix.os }}
+  build-macos-dmg:
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: Extract version
+        id: ver
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
       - name: Build release binary
         run: cargo build --release
-      - name: Package (macOS)
-        if: runner.os == 'macOS'
+      - name: Build DMG installer
         run: |
-          cd target/release
-          tar -czf ../../${{ matrix.artifact }} ${{ matrix.bin }}
-      - name: Package (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          Compress-Archive -Path target\release\${{ matrix.bin }} -DestinationPath ${{ matrix.artifact }}
-      - name: Upload Release Asset
+          chmod +x packaging/macos/build_dmg.sh
+          ./packaging/macos/build_dmg.sh "${{ steps.ver.outputs.version }}" arm64 target/release/craftdrop "CraftDrop-${{ steps.ver.outputs.version }}-macos-arm64.dmg"
+      - name: Upload macOS DMG
         uses: softprops/action-gh-release@v2
         with:
-          files: ${{ matrix.artifact }}
+          files: CraftDrop-${{ steps.ver.outputs.version }}-macos-arm64.dmg
+          generate_release_notes: true
+
+  build-windows-setup:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Extract version
+        id: ver
+        shell: pwsh
+        run: echo "version=$($env:GITHUB_REF_NAME.TrimStart('v'))" >> $env:GITHUB_OUTPUT
+      - name: Build release binary
+        run: cargo build --release
+      - name: Build Windows Setup installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y
+          }
+          & $iscc "/DMyAppVersion=${{ steps.ver.outputs.version }}" packaging\windows\craftdrop.iss
+      - name: Upload Windows Setup
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/CraftDrop-Setup-${{ steps.ver.outputs.version }}-x86_64.exe
           generate_release_notes: true
