@@ -89,9 +89,32 @@ if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
   codesign --verify --verbose=2 "$OUT_DMG"
 fi
 
+# Optional notarization: either a stored keychain profile (local builds) or
+# Apple ID + app-specific password + Team ID passed via environment (CI).
+NOTARY_ARGS=()
 if [[ -n "${NOTARY_PROFILE:-}" ]]; then
   echo "Submitting DMG for Apple notarization (profile: $NOTARY_PROFILE)..."
-  xcrun notarytool submit "$OUT_DMG" --keychain-profile "$NOTARY_PROFILE" --wait
+  NOTARY_ARGS=(--keychain-profile "$NOTARY_PROFILE")
+elif [[ -n "${APPLE_ID:-}" && -n "${APPLE_APP_PASSWORD:-}" && -n "${APPLE_TEAM_ID:-}" ]]; then
+  echo "Submitting DMG for Apple notarization (Apple ID, team $APPLE_TEAM_ID)..."
+  NOTARY_ARGS=(--apple-id "$APPLE_ID" --password "$APPLE_APP_PASSWORD" --team-id "$APPLE_TEAM_ID")
+fi
+
+if [[ ${#NOTARY_ARGS[@]} -gt 0 ]]; then
+  SUBMIT_OUT="$(xcrun notarytool submit "$OUT_DMG" "${NOTARY_ARGS[@]}" --wait 2>&1)" || {
+    echo "$SUBMIT_OUT" >&2
+    echo "Error: notarization submit failed" >&2
+    exit 1
+  }
+  echo "$SUBMIT_OUT"
+  if ! grep -q "status: Accepted" <<<"$SUBMIT_OUT"; then
+    SUBMISSION_ID="$(sed -nE 's/^[[:space:]]*id: ([0-9a-f-]+).*/\1/p' <<<"$SUBMIT_OUT" | head -1)"
+    if [[ -n "$SUBMISSION_ID" ]]; then
+      xcrun notarytool log "$SUBMISSION_ID" "${NOTARY_ARGS[@]}" >&2 || true
+    fi
+    echo "Error: notarization was not accepted" >&2
+    exit 1
+  fi
   xcrun stapler staple "$OUT_DMG"
   xcrun stapler validate "$OUT_DMG"
 fi

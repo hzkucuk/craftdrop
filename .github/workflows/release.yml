@@ -11,6 +11,12 @@ permissions:
 jobs:
   build-macos-dmg:
     runs-on: macos-latest
+    env:
+      MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+      MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+      APPLE_TEAM_ID: MRFDL75UWH
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -18,17 +24,64 @@ jobs:
       - name: Extract version
         id: ver
         run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+      - name: Check signing secrets
+        run: |
+          missing=()
+          for name in MACOS_CERT_P12 MACOS_CERT_PASSWORD APPLE_ID APPLE_APP_PASSWORD; do
+            [[ -n "${!name}" ]] || missing+=("$name")
+          done
+          if [[ ${#missing[@]} -gt 0 ]]; then
+            echo "::error::Missing repository secrets: ${missing[*]}. The in-app updater rejects unsigned DMGs, so the release is stopped. Run packaging/macos/setup_ci_secrets.sh."
+            exit 1
+          fi
+      - name: Import Developer ID certificate
+        run: |
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(uuidgen)"
+          CERT="$RUNNER_TEMP/cert.p12"
+          echo "$MACOS_CERT_P12" | base64 --decode > "$CERT"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$CERT" -k "$KEYCHAIN" -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
+          # Keep the existing keychains in the search list (word splitting intended).
+          # shellcheck disable=SC2046
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          rm -f "$CERT"
+          IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN" | grep "Developer ID Application" | grep "($APPLE_TEAM_ID)" | head -1 | sed -E 's/.*"(.*)"/\1/')"
+          if [[ -z "$IDENTITY" ]]; then
+            echo "::error::No 'Developer ID Application' identity for team $APPLE_TEAM_ID in MACOS_CERT_P12."
+            exit 1
+          fi
+          echo "CODESIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
+          echo "SIGNING_KEYCHAIN=$KEYCHAIN" >> "$GITHUB_ENV"
       - name: Build release binary
         run: cargo build --release
-      - name: Build DMG installer
+      - name: Build, sign and notarize DMG
         run: |
           chmod +x packaging/macos/build_dmg.sh
           ./packaging/macos/build_dmg.sh "${{ steps.ver.outputs.version }}" arm64 target/release/craftdrop "CraftDrop-${{ steps.ver.outputs.version }}-macos-arm64.dmg"
+      - name: Verify DMG signature
+        run: |
+          DMG="CraftDrop-${{ steps.ver.outputs.version }}-macos-arm64.dmg"
+          MNT="$RUNNER_TEMP/dmg"
+          hdiutil attach -nobrowse -readonly -mountpoint "$MNT" "$DMG"
+          codesign --verify --deep --strict "$MNT/CraftDrop.app"
+          codesign -dv --verbose=2 "$MNT/CraftDrop.app" 2>&1 | grep -q "TeamIdentifier=$APPLE_TEAM_ID"
+          hdiutil detach "$MNT"
+          spctl -a -t open --context context:primary-signature -v "$DMG"
       - name: Upload macOS DMG
         uses: softprops/action-gh-release@v2
         with:
           files: CraftDrop-${{ steps.ver.outputs.version }}-macos-arm64.dmg
           generate_release_notes: true
+      - name: Remove signing keychain
+        if: always()
+        run: |
+          if [[ -n "${SIGNING_KEYCHAIN:-}" ]]; then
+            security delete-keychain "$SIGNING_KEYCHAIN" || true
+          fi
 
   build-windows-setup:
     runs-on: windows-latest
