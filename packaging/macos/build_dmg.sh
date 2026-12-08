@@ -89,15 +89,11 @@ if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
   codesign --verify --verbose=2 "$OUT_DMG"
 fi
 
-# Optional notarization: either a stored keychain profile (local builds) or
-# Apple ID + app-specific password + Team ID passed via environment (CI).
+# Optional notarization with a stored notarytool keychain profile.
 NOTARY_ARGS=()
 if [[ -n "${NOTARY_PROFILE:-}" ]]; then
   echo "Submitting DMG for Apple notarization (profile: $NOTARY_PROFILE)..."
   NOTARY_ARGS=(--keychain-profile "$NOTARY_PROFILE")
-elif [[ -n "${APPLE_ID:-}" && -n "${APPLE_APP_PASSWORD:-}" && -n "${APPLE_TEAM_ID:-}" ]]; then
-  echo "Submitting DMG for Apple notarization (Apple ID, team $APPLE_TEAM_ID)..."
-  NOTARY_ARGS=(--apple-id "$APPLE_ID" --password "$APPLE_APP_PASSWORD" --team-id "$APPLE_TEAM_ID")
 fi
 
 if [[ ${#NOTARY_ARGS[@]} -gt 0 ]]; then
