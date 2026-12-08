@@ -3,6 +3,17 @@ use std::fs;
 #[cfg(target_os = "windows")]
 use std::path::PathBuf;
 
+/// A console program started without flashing a console window: CraftDrop is a
+/// GUI app, so Windows would otherwise open one for every `reg` / `powershell` call.
+#[cfg(target_os = "windows")]
+fn hidden_command(program: &str) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut cmd = std::process::Command::new(program);
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
+
 #[cfg(target_os = "macos")]
 const MACOS_WORKFLOW_NAME: &str = "CraftDrop — MailCraft Klasörüne Aktar.workflow";
 
@@ -380,7 +391,6 @@ fn uninstall_macos() -> Result<String, String> {
 
 #[cfg(target_os = "windows")]
 fn install_windows() -> Result<String, String> {
-    use std::process::Command;
 
     let local_app = env::var("LOCALAPPDATA")
         .map_err(|_| "LOCALAPPDATA ortam değişkeni bulunamadı.".to_string())?;
@@ -415,13 +425,13 @@ fn install_windows() -> Result<String, String> {
         sendto_lnk.to_string_lossy().replace('\'', "''"),
         target_bin.to_string_lossy().replace('\'', "''")
     );
-    let _ = Command::new("powershell")
+    let _ = hidden_command("powershell")
         .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_script])
         .status();
 
     // 2. Direct right-click context menu entry (HKCU — no admin privileges required)
     let cmd_val = format!("\"{}\" \"%1\"", target_bin.to_string_lossy());
-    let _ = Command::new("reg")
+    let _ = hidden_command("reg")
         .args([
             "add",
             r"HKCU\Software\Classes\*\shell\CraftDrop",
@@ -431,7 +441,7 @@ fn install_windows() -> Result<String, String> {
             "/f",
         ])
         .status();
-    let _ = Command::new("reg")
+    let _ = hidden_command("reg")
         .args([
             "add",
             r"HKCU\Software\Classes\*\shell\CraftDrop\command",
@@ -450,7 +460,6 @@ fn install_windows() -> Result<String, String> {
 
 #[cfg(target_os = "windows")]
 fn uninstall_windows() -> Result<String, String> {
-    use std::process::Command;
 
     if let Ok(app_data) = env::var("APPDATA") {
         let sendto_lnk = PathBuf::from(app_data)
@@ -460,7 +469,7 @@ fn uninstall_windows() -> Result<String, String> {
             .join("CraftDrop (MailCraft).lnk");
         let _ = fs::remove_file(sendto_lnk);
     }
-    let _ = Command::new("reg")
+    let _ = hidden_command("reg")
         .args(["delete", r"HKCU\Software\Classes\*\shell\CraftDrop", "/f"])
         .status();
 
@@ -484,8 +493,7 @@ pub fn is_autostart_enabled() -> bool {
     }
     #[cfg(target_os = "windows")]
     {
-        use std::process::Command;
-        Command::new("reg")
+        hidden_command("reg")
             .args([
                 "query",
                 r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
@@ -557,9 +565,8 @@ pub fn set_autostart(enabled: bool) -> Result<String, String> {
 
     #[cfg(target_os = "windows")]
     {
-        use std::process::Command;
         if !enabled {
-            let _ = Command::new("reg")
+            let _ = hidden_command("reg")
                 .args([
                     "delete",
                     r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
@@ -573,7 +580,7 @@ pub fn set_autostart(enabled: bool) -> Result<String, String> {
         let exe = env::current_exe()
             .map_err(|e| format!("Program yolu alınamadı: {}", e))?;
         let val = format!("\"{}\" --tray", exe.to_string_lossy());
-        let status = Command::new("reg")
+        let status = hidden_command("reg")
             .args([
                 "add",
                 r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",

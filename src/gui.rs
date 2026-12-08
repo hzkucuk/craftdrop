@@ -100,10 +100,12 @@ fn card_frame() -> egui::Frame {
 
 pub fn run_gui(files: Vec<PathBuf>) -> Result<(), String> {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("CraftDrop — MailCraft Klasörüne Aktar")
-            .with_inner_size([640.0, 620.0])
-            .with_min_inner_size([500.0, 460.0]),
+        viewport: with_app_icon(
+            egui::ViewportBuilder::default()
+                .with_title("CraftDrop — MailCraft Klasörüne Aktar")
+                .with_inner_size([640.0, 620.0])
+                .with_min_inner_size([500.0, 460.0]),
+        ),
         ..Default::default()
     };
 
@@ -1194,13 +1196,23 @@ impl CraftDropApp {
     }
 }
 
-fn build_tray_icon_image() -> Result<TrayIconImage, String> {
-    const SIZE: usize = 22;
+const ICON_SIZE: usize = 22;
+
+/// The CraftDrop glyph (a tray with a down arrow) as 22×22 RGBA.
+/// With `tile`, the white glyph sits on a blue rounded tile so it stays visible
+/// on any background; without it, only the glyph is drawn (macOS template image).
+fn icon_rgba(tile: bool) -> Vec<u8> {
+    const SIZE: usize = ICON_SIZE;
     let mut rgba = vec![0u8; SIZE * SIZE * 4];
-    // macOS draws the white glyph as a template image tinted for the menu bar.
-    // Windows shows it as is, so give it a blue rounded tile that stays visible
-    // on both light and dark taskbars.
-    #[cfg(target_os = "windows")]
+    if tile {
+        paint_icon_tile(&mut rgba);
+    }
+    paint_icon_glyph(&mut rgba);
+    rgba
+}
+
+fn paint_icon_tile(rgba: &mut [u8]) {
+    const SIZE: usize = ICON_SIZE;
     for y in 0..SIZE {
         for x in 0..SIZE {
             let corner = |a: usize, b: usize| a.min(SIZE - 1 - a) + b.min(SIZE - 1 - b) < 3;
@@ -1214,6 +1226,10 @@ fn build_tray_icon_image() -> Result<TrayIconImage, String> {
             rgba[idx + 3] = 255;
         }
     }
+}
+
+fn paint_icon_glyph(rgba: &mut [u8]) {
+    const SIZE: usize = ICON_SIZE;
     let mut set_px = |x: usize, y: usize| {
         if x < SIZE && y < SIZE {
             let idx = (y * SIZE + x) * 4;
@@ -1248,9 +1264,41 @@ fn build_tray_icon_image() -> Result<TrayIconImage, String> {
         set_px(10 - d, 10 - d);
         set_px(11 + d, 10 - d);
     }
+}
 
-    TrayIconImage::from_rgba(rgba, SIZE as u32, SIZE as u32)
+fn build_tray_icon_image() -> Result<TrayIconImage, String> {
+    // macOS tints the bare glyph for the menu bar; Windows shows the icon as is.
+    let rgba = icon_rgba(cfg!(target_os = "windows"));
+    TrayIconImage::from_rgba(rgba, ICON_SIZE as u32, ICON_SIZE as u32)
         .map_err(|e| format!("Tepsi ikonu oluşturulamadı: {}", e))
+}
+
+/// Gives Windows windows the CraftDrop icon instead of eframe's default "e".
+/// macOS keeps the app bundle's icon.
+fn with_app_icon(builder: egui::ViewportBuilder) -> egui::ViewportBuilder {
+    #[cfg(target_os = "windows")]
+    {
+        // Scale the 22 px icon up (nearest neighbour) so the title bar and
+        // taskbar get a crisp image instead of a blurry upscale.
+        const SCALE: usize = 4;
+        let src = icon_rgba(true);
+        let size = ICON_SIZE * SCALE;
+        let mut rgba = vec![0u8; size * size * 4];
+        for y in 0..size {
+            for x in 0..size {
+                let s = ((y / SCALE) * ICON_SIZE + x / SCALE) * 4;
+                let d = (y * size + x) * 4;
+                rgba[d..d + 4].copy_from_slice(&src[s..s + 4]);
+            }
+        }
+        builder.with_icon(std::sync::Arc::new(egui::IconData {
+            rgba,
+            width: size as u32,
+            height: size as u32,
+        }))
+    }
+    #[cfg(not(target_os = "windows"))]
+    builder
 }
 
 struct TrayState {
@@ -1297,6 +1345,10 @@ fn native_window_handle(_cc: &eframe::CreationContext<'_>) -> Option<isize> {
     None
 }
 
+#[cfg(target_os = "macos")]
+const AUTOSTART_LABEL: &str = "Bilgisayar açılışında menü çubuğunda başlat";
+#[cfg(not(target_os = "macos"))]
+const AUTOSTART_LABEL: &str = "Bilgisayar açılışında sistem tepsisinde başlat";
 const APP_SUMMARY: &str = "Dosyaları MailCraft klasörlerine aktarır";
 const PROJECT_URL: &str = "https://github.com/hzkucuk/craftdrop";
 const UPDATE_LABEL_IDLE: &str = "Güncellemeleri Kontrol Et";
@@ -1479,11 +1531,13 @@ fn create_tray(ctx: &egui::Context, hwnd: Option<isize>) -> Option<TrayState> {
 
 pub fn run_setup_gui(start_hidden: bool) -> Result<(), String> {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("CraftDrop — Ayarlar ve Durum")
-            .with_inner_size([620.0, 700.0])
-            .with_min_inner_size([480.0, 440.0])
-            .with_visible(!start_hidden),
+        viewport: with_app_icon(
+            egui::ViewportBuilder::default()
+                .with_title("CraftDrop — Ayarlar ve Durum")
+                .with_inner_size([620.0, 700.0])
+                .with_min_inner_size([480.0, 440.0])
+                .with_visible(!start_hidden),
+        ),
         ..Default::default()
     };
 
@@ -1605,7 +1659,8 @@ impl SetupApp {
         let mut app = Self {
             tray,
             drag_watcher: DragWatcher::new(),
-            hover_shelf_enabled: settings.hover_shelf_enabled,
+            // Only macOS has the hover drop shelf; elsewhere skip the drag polling.
+            hover_shelf_enabled: cfg!(target_os = "macos") && settings.hover_shelf_enabled,
             settings,
             update_state: UpdateState::Idle,
             update_rx: None,
@@ -2326,19 +2381,21 @@ impl eframe::App for SetupApp {
                     ui.add_space(6.0);
                     let mut autostart = self.autostart;
                     if ui
-                        .checkbox(&mut autostart, "Bilgisayar açılışında menü çubuğunda başlat")
+                        .checkbox(&mut autostart, AUTOSTART_LABEL)
                         .changed()
                     {
                         let res = crate::install::set_autostart(autostart);
                         self.autostart = crate::install::is_autostart_enabled();
                         self.autostart_status = Some(res);
                     }
-                    if ui
-                        .checkbox(
-                            &mut self.hover_shelf_enabled,
-                            "MailCraft / Thunderbird / Outlook üzerine sürüklenince bırakma alanını aç",
-                        )
-                        .changed()
+                    // The hover drop shelf watches drags in other apps; it only works on macOS.
+                    if cfg!(target_os = "macos")
+                        && ui
+                            .checkbox(
+                                &mut self.hover_shelf_enabled,
+                                "MailCraft / Thunderbird / Outlook üzerine sürüklenince bırakma alanını aç",
+                            )
+                            .changed()
                     {
                         self.settings.hover_shelf_enabled = self.hover_shelf_enabled;
                         crate::settings::save(&self.settings);
