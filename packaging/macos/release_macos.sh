@@ -99,9 +99,17 @@ hdiutil detach "$MNT" -quiet
 trap - EXIT
 spctl -a -t open --context context:primary-signature -v "$DMG"
 
-# 5. Upload to the GitHub release (create it if CI has not yet).
+# 5. Upload to the GitHub release. The Release workflow creates it (with the
+#    generated notes) when it uploads the Windows installer; wait for that so
+#    the notes are not written twice.
+for _ in $(seq 1 90); do
+  gh release view "$TAG" -R "$REPO" >/dev/null 2>&1 && break
+  echo "Waiting for the Release workflow to create $TAG..."
+  sleep 10
+done
 if ! gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
-  gh release create "$TAG" -R "$REPO" --verify-tag --generate-notes --title "$TAG"
+  echo "Error: release $TAG does not exist after 15 minutes; check the Release workflow." >&2
+  exit 1
 fi
 gh release upload "$TAG" "$DMG" -R "$REPO" --clobber
 echo "Uploaded $DMG to $TAG."

@@ -14,6 +14,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
+#[cfg(target_os = "windows")]
+use tray_icon::TrayIconEvent;
 use tray_icon::{Icon as TrayIconImage, TrayIcon, TrayIconBuilder};
 use uuid::Uuid;
 
@@ -1195,6 +1197,23 @@ impl CraftDropApp {
 fn build_tray_icon_image() -> Result<TrayIconImage, String> {
     const SIZE: usize = 22;
     let mut rgba = vec![0u8; SIZE * SIZE * 4];
+    // macOS draws the white glyph as a template image tinted for the menu bar.
+    // Windows shows it as is, so give it a blue rounded tile that stays visible
+    // on both light and dark taskbars.
+    #[cfg(target_os = "windows")]
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let corner = |a: usize, b: usize| a.min(SIZE - 1 - a) + b.min(SIZE - 1 - b) < 3;
+            if corner(x, y) {
+                continue;
+            }
+            let idx = (y * SIZE + x) * 4;
+            rgba[idx] = ACCENT_BLUE_DARK.r();
+            rgba[idx + 1] = ACCENT_BLUE_DARK.g();
+            rgba[idx + 2] = ACCENT_BLUE_DARK.b();
+            rgba[idx + 3] = 255;
+        }
+    }
     let mut set_px = |x: usize, y: usize| {
         if x < SIZE && y < SIZE {
             let idx = (y * SIZE + x) * 4;
@@ -1237,14 +1256,92 @@ fn build_tray_icon_image() -> Result<TrayIconImage, String> {
 struct TrayState {
     _tray: TrayIcon,
     item_update: MenuItem,
+    events: mpsc::Receiver<TrayAction>,
     id_pick: MenuId,
     id_settings: MenuId,
-    id_logs: MenuId,
     id_update: MenuId,
     id_quit: MenuId,
 }
 
-fn create_tray() -> Option<TrayState> {
+/// Tray interactions, forwarded from the tray/menu event handlers to the UI.
+enum TrayAction {
+    Menu(MenuId),
+    /// Left click on the tray icon (Windows).
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    OpenSettings,
+}
+
+/// Brings the hidden settings window back so egui runs a frame.
+/// On Windows a hidden window never gets a redraw, so `request_repaint` alone
+/// would leave tray clicks unprocessed until the window is shown some other way.
+#[cfg(target_os = "windows")]
+fn show_native_window(hwnd: isize) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SetForegroundWindow, ShowWindow, SW_SHOW};
+    unsafe {
+        ShowWindow(hwnd as _, SW_SHOW);
+        SetForegroundWindow(hwnd as _);
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn native_window_handle(cc: &eframe::CreationContext<'_>) -> Option<isize> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match cc.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(w) => Some(w.hwnd.get()),
+        _ => None,
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn native_window_handle(_cc: &eframe::CreationContext<'_>) -> Option<isize> {
+    None
+}
+
+fn install_tray_handlers(
+    tx: mpsc::Sender<TrayAction>,
+    ctx: egui::Context,
+    hwnd: Option<isize>,
+    id_logs: MenuId,
+) {
+    let wake = std::sync::Arc::new(move || {
+        #[cfg(target_os = "windows")]
+        if let Some(h) = hwnd {
+            show_native_window(h);
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = hwnd;
+        ctx.request_repaint();
+    });
+
+    let menu_tx = tx.clone();
+    let menu_wake = wake.clone();
+    MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+        // Opening the log needs no window, so do it right here.
+        if event.id == id_logs {
+            logger::open_log_file();
+            return;
+        }
+        let _ = menu_tx.send(TrayAction::Menu(event.id));
+        menu_wake();
+    }));
+
+    #[cfg(target_os = "windows")]
+    TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
+        if let TrayIconEvent::Click {
+            button: tray_icon::MouseButton::Left,
+            button_state: tray_icon::MouseButtonState::Up,
+            ..
+        } = event
+        {
+            let _ = tx.send(TrayAction::OpenSettings);
+            wake();
+        }
+    }));
+    #[cfg(not(target_os = "windows"))]
+    let _ = (tx, wake);
+}
+
+fn create_tray(ctx: &egui::Context, hwnd: Option<isize>) -> Option<TrayState> {
     let icon = match build_tray_icon_image() {
         Ok(i) => i,
         Err(e) => {
@@ -1282,16 +1379,23 @@ fn create_tray() -> Option<TrayState> {
     {
         builder = builder.with_icon_as_template(true);
     }
+    // Windows convention: left click opens the window, right click shows the menu.
+    #[cfg(target_os = "windows")]
+    {
+        builder = builder.with_menu_on_left_click(false);
+    }
 
     match builder.build() {
         Ok(tray) => {
             logger::info("Menü çubuğu / sistem tepsisi ikonu oluşturuldu.");
+            let (tx, events) = mpsc::channel();
+            install_tray_handlers(tx, ctx.clone(), hwnd, id_logs);
             Some(TrayState {
                 _tray: tray,
                 item_update,
+                events,
                 id_pick,
                 id_settings,
-                id_logs,
                 id_update,
                 id_quit,
             })
@@ -1318,7 +1422,7 @@ pub fn run_setup_gui(start_hidden: bool) -> Result<(), String> {
         options,
         Box::new(move |cc| {
             apply_pro_theme(&cc.egui_ctx);
-            let tray = create_tray();
+            let tray = create_tray(&cc.egui_ctx, native_window_handle(cc));
             Ok(Box::new(SetupApp::new(tray)))
         }),
     )
@@ -1470,20 +1574,24 @@ impl SetupApp {
         };
         let id_pick = tray.id_pick.clone();
         let id_settings = tray.id_settings.clone();
-        let id_logs = tray.id_logs.clone();
         let id_update = tray.id_update.clone();
         let id_quit = tray.id_quit.clone();
+        let actions: Vec<TrayAction> = tray.events.try_iter().collect();
 
-        while let Ok(event) = MenuEvent::receiver().try_recv() {
-            if event.id == id_pick {
+        for action in actions {
+            let id = match action {
+                TrayAction::Menu(id) => id,
+                TrayAction::OpenSettings => id_settings.clone(),
+            };
+            if id == id_pick {
                 self.restore_normal_window(ctx, [640.0, 620.0]);
                 self.pick_files_and_drop(ctx);
-            } else if event.id == id_settings {
+            } else if id == id_settings {
                 self.active_drop = None;
                 self.installed = crate::install::is_installed();
                 self.autostart = crate::install::is_autostart_enabled();
                 self.restore_normal_window(ctx, [620.0, 700.0]);
-            } else if event.id == id_update {
+            } else if id == id_update {
                 self.active_drop = None;
                 self.restore_normal_window(ctx, [620.0, 700.0]);
                 if let UpdateState::Available(info) = self.update_state.clone() {
@@ -1491,9 +1599,7 @@ impl SetupApp {
                 } else {
                     self.start_update_check(ctx, true);
                 }
-            } else if event.id == id_logs {
-                logger::open_log_file();
-            } else if event.id == id_quit {
+            } else if id == id_quit {
                 logger::info("Menü çubuğundan çıkış yapıldı.");
                 self.quitting = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);

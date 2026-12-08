@@ -20,7 +20,7 @@ It brings classic Microsoft Outlook's *"drag a file straight into a mail folder"
   - **Separate items** (each file becomes its own entry named after the file), or
   - **Single combined item** (custom subject with all selected files attached).
 - **Account & Folder Tree View + Recent Paths:** Collapsible account/folder hierarchy with instant search, decoded UTF-8 folder names, and a **Recent Folders** quick-pick list (remembers your last 8 used paths).
-- **Menu Bar / System Tray & Start at Login:** Optional menu bar / system tray icon with native multi-file picker, window drag-and-drop, Start at Login toggle, and built-in diagnostic log viewer.
+- **Menu Bar / System Tray & Start at Login:** Optional menu bar / system tray icon with native multi-file picker, window drag-and-drop, Start at Login toggle, and built-in diagnostic log viewer. On Windows, left-click the tray icon to open the window and right-click it for the menu.
 - **Hover Drop Shelf (macOS):** While you drag a file over MailCraft, Thunderbird, or Outlook, a small floating drop area appears next to the cursor; drop the file there to file it into a MailCraft folder or hand it to that mail client. Can be turned off in Settings.
 - **Automatic Updates:** CraftDrop checks GitHub Releases in the background and offers a one-click update from Settings or the menu bar. On macOS the download is accepted only if it is signed by the expected Developer ID. Command line: `craftdrop update` (`--check` to only check).
 - **One-Command OS Right-Click Integration:**

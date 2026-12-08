@@ -20,7 +20,7 @@ Klasik Microsoft Outlook'taki *"dosyayı doğrudan klasöre sürükle-bırak"* d
   - **Ayrı kayıtlar** olarak (her dosya kendi adıyla ayrı bir öğe), veya
   - **Tek kayıt** altında (özel başlık + tüm dosyalar ek olarak) aktarabilirsiniz.
 - **Hesap & Klasör Ağaç Görünümü (Tree View) + Son Kullanılanlar:** Açılır-kapanır hesap ve alt klasör ağacı, anlık arama, okunaklı Türkçe klasör adları ve son kullanılan **8 klasör yolunu** hatırlayan hızlı seçim bölümü.
-- **Menü Çubuğu / Sistem Tepsisi & Açılışta Başlat:** Menü çubuğu simgesi, yerel dosya seçici, pencereye sürükle-bırak, **Açılışta Başlat** ayarı ve dahili log görüntüleyici.
+- **Menü Çubuğu / Sistem Tepsisi & Açılışta Başlat:** Menü çubuğu simgesi, yerel dosya seçici, pencereye sürükle-bırak, **Açılışta Başlat** ayarı ve dahili log görüntüleyici. Windows'ta tepsi simgesine sol tıklayınca pencere açılır, sağ tıklayınca menü gelir.
 - **Sürüklerken Bırakma Alanı (macOS):** Bir dosyayı MailCraft, Thunderbird veya Outlook üzerine sürüklediğinizde imlecin yanında küçük bir bırakma alanı açılır; dosyayı oraya bırakarak MailCraft klasörüne aktarabilir ya da o posta istemcisine verebilirsiniz. Ayarlardan kapatılabilir.
 - **Otomatik Güncelleme:** CraftDrop arka planda GitHub Releases'ı kontrol eder; güncellemeyi Ayarlar penceresinden veya menü çubuğundan tek tıkla kurabilirsiniz. macOS'ta indirilen dosya yalnızca beklenen Developer ID ile imzalıysa kabul edilir. Komut satırı: `craftdrop update` (yalnızca kontrol için `--check`).
 - **Tek Komutla Sağ Tık Kurulumu:**
