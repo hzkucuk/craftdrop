@@ -19,6 +19,7 @@ mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
 cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/craftdrop"
 chmod +x "$APP_DIR/Contents/MacOS/craftdrop"
+cp "$(dirname "$0")/../icon/CraftDrop.icns" "$APP_DIR/Contents/Resources/CraftDrop.icns"
 
 cat > "$APP_DIR/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -31,6 +32,8 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
 	<string>CraftDrop</string>
 	<key>CFBundleExecutable</key>
 	<string>craftdrop</string>
+	<key>CFBundleIconFile</key>
+	<string>CraftDrop</string>
 	<key>CFBundleIdentifier</key>
 	<string>dev.hzkucuk.craftdrop</string>
 	<key>CFBundleInfoDictionaryVersion</key>
@@ -45,6 +48,8 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
 	<string>${VERSION}</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>12.0</string>
+	<key>LSUIElement</key>
+	<true/>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>CFBundleDocumentTypes</key>
@@ -64,15 +69,30 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
+# Finder right-click menu (CraftDrop → account → folder)
+"$(dirname "$0")/build_finder_ext.sh" "$APP_DIR" "$VERSION"
+EXT_DIR="$APP_DIR/Contents/PlugIns/CraftDropFinder.appex"
+
 # Standard Applications symlink for drag-and-drop DMG install
 ln -s /Applications "$STAGING/Applications"
 
 # Optional Developer ID code signing (Hardened Runtime + Secure Timestamp)
 if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
   echo "Signing CraftDrop.app with: $CODESIGN_IDENTITY"
+  # Inside out: the extension (sandboxed) and the binary before the app.
+  codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" \
+    --entitlements "$(dirname "$0")/finder/CraftDropFinder.entitlements" "$EXT_DIR"
   codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$APP_DIR/Contents/MacOS/craftdrop"
   codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$APP_DIR"
   codesign --verify --deep --strict --verbose=2 "$APP_DIR"
+fi
+
+# APP_OUT=<dir>: only build the signed app into that folder (local testing).
+if [[ -n "${APP_OUT:-}" ]]; then
+  rm -rf "$APP_OUT/CraftDrop.app"
+  ditto "$APP_DIR" "$APP_OUT/CraftDrop.app"
+  echo "Built app: $APP_OUT/CraftDrop.app"
+  exit 0
 fi
 
 rm -f "$OUT_DMG"

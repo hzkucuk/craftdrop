@@ -98,6 +98,20 @@ fn card_frame() -> egui::Frame {
         .inner_margin(egui::Margin::symmetric(12.0, 10.0))
 }
 
+/// macOS: keeps CraftDrop out of the Dock (winit would otherwise make it a
+/// regular app, overriding LSUIElement); only the menu bar icon shows.
+fn agent_app_hook() -> Option<eframe::EventLoopBuilderHook> {
+    #[cfg(target_os = "macos")]
+    {
+        use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+        Some(Box::new(|b| {
+            b.with_activation_policy(ActivationPolicy::Accessory);
+        }))
+    }
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
 pub fn run_gui(files: Vec<PathBuf>) -> Result<(), String> {
     let options = eframe::NativeOptions {
         viewport: with_app_icon(
@@ -106,6 +120,7 @@ pub fn run_gui(files: Vec<PathBuf>) -> Result<(), String> {
                 .with_inner_size([640.0, 620.0])
                 .with_min_inner_size([500.0, 460.0]),
         ),
+        event_loop_builder: agent_app_hook(),
         ..Default::default()
     };
 
@@ -313,6 +328,9 @@ impl CraftDropApp {
         match client.list_accounts() {
             Ok(accounts) => {
                 self.choices = build_folder_choices(&accounts);
+                if !self.choices.is_empty() {
+                    crate::quickmenu::write_cache(&self.choices);
+                }
                 if self.choices.is_empty() {
                     self.error_message = Some(
                         "MailCraft içinde listelenecek klasör bulunamadı. MailCraft'ın açık olduğundan emin olun.".to_string(),
@@ -1196,80 +1214,15 @@ impl CraftDropApp {
     }
 }
 
-const ICON_SIZE: usize = 22;
-
-/// The CraftDrop glyph (a tray with a down arrow) as 22×22 RGBA.
-/// With `tile`, the white glyph sits on a blue rounded tile so it stays visible
-/// on any background; without it, only the glyph is drawn (macOS template image).
-fn icon_rgba(tile: bool) -> Vec<u8> {
-    const SIZE: usize = ICON_SIZE;
-    let mut rgba = vec![0u8; SIZE * SIZE * 4];
-    if tile {
-        paint_icon_tile(&mut rgba);
-    }
-    paint_icon_glyph(&mut rgba);
-    rgba
-}
-
-fn paint_icon_tile(rgba: &mut [u8]) {
-    const SIZE: usize = ICON_SIZE;
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let corner = |a: usize, b: usize| a.min(SIZE - 1 - a) + b.min(SIZE - 1 - b) < 3;
-            if corner(x, y) {
-                continue;
-            }
-            let idx = (y * SIZE + x) * 4;
-            rgba[idx] = ACCENT_BLUE_DARK.r();
-            rgba[idx + 1] = ACCENT_BLUE_DARK.g();
-            rgba[idx + 2] = ACCENT_BLUE_DARK.b();
-            rgba[idx + 3] = 255;
-        }
-    }
-}
-
-fn paint_icon_glyph(rgba: &mut [u8]) {
-    const SIZE: usize = ICON_SIZE;
-    let mut set_px = |x: usize, y: usize| {
-        if x < SIZE && y < SIZE {
-            let idx = (y * SIZE + x) * 4;
-            rgba[idx] = 255;
-            rgba[idx + 1] = 255;
-            rgba[idx + 2] = 255;
-            rgba[idx + 3] = 255;
-        }
-    };
-
-    for x in 2..=19 {
-        set_px(x, 8);
-        set_px(x, 9);
-        set_px(x, 18);
-        set_px(x, 19);
-    }
-    for y in 8..=19 {
-        set_px(2, y);
-        set_px(3, y);
-        set_px(18, y);
-        set_px(19, y);
-    }
-    for step in 0..=7 {
-        set_px(3 + step, 9 + step / 2 + 1);
-        set_px(18 - step, 9 + step / 2 + 1);
-    }
-    for y in 1..=10 {
-        set_px(10, y);
-        set_px(11, y);
-    }
-    for d in 1..=3 {
-        set_px(10 - d, 10 - d);
-        set_px(11 + d, 10 - d);
-    }
-}
+/// Colour icons rendered by packaging/icon/make_icons.sh (raw RGBA8).
+#[cfg(target_os = "macos")]
+const TRAY_ICON: (&[u8], u32) = (include_bytes!("../assets/tray-36.rgba"), 36);
+#[cfg(not(target_os = "macos"))]
+const TRAY_ICON: (&[u8], u32) = (include_bytes!("../assets/tray-32.rgba"), 32);
 
 fn build_tray_icon_image() -> Result<TrayIconImage, String> {
-    // macOS tints the bare glyph for the menu bar; Windows shows the icon as is.
-    let rgba = icon_rgba(cfg!(target_os = "windows"));
-    TrayIconImage::from_rgba(rgba, ICON_SIZE as u32, ICON_SIZE as u32)
+    let (rgba, size) = TRAY_ICON;
+    TrayIconImage::from_rgba(rgba.to_vec(), size, size)
         .map_err(|e| format!("Tepsi ikonu oluşturulamadı: {}", e))
 }
 
@@ -1278,23 +1231,10 @@ fn build_tray_icon_image() -> Result<TrayIconImage, String> {
 fn with_app_icon(builder: egui::ViewportBuilder) -> egui::ViewportBuilder {
     #[cfg(target_os = "windows")]
     {
-        // Scale the 22 px icon up (nearest neighbour) so the title bar and
-        // taskbar get a crisp image instead of a blurry upscale.
-        const SCALE: usize = 4;
-        let src = icon_rgba(true);
-        let size = ICON_SIZE * SCALE;
-        let mut rgba = vec![0u8; size * size * 4];
-        for y in 0..size {
-            for x in 0..size {
-                let s = ((y / SCALE) * ICON_SIZE + x / SCALE) * 4;
-                let d = (y * size + x) * 4;
-                rgba[d..d + 4].copy_from_slice(&src[s..s + 4]);
-            }
-        }
         builder.with_icon(std::sync::Arc::new(egui::IconData {
-            rgba,
-            width: size as u32,
-            height: size as u32,
+            rgba: include_bytes!("../assets/window-128.rgba").to_vec(),
+            width: 128,
+            height: 128,
         }))
     }
     #[cfg(not(target_os = "windows"))]
@@ -1488,7 +1428,7 @@ fn create_tray(ctx: &egui::Context, hwnd: Option<isize>) -> Option<TrayState> {
 
     TRAY_UPDATE_ITEM.with(|slot| *slot.borrow_mut() = Some(item_update.clone()));
 
-    let mut builder = TrayIconBuilder::new()
+    let builder = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
         .with_tooltip(format!(
             "CraftDrop v{} — {}",
@@ -1497,15 +1437,9 @@ fn create_tray(ctx: &egui::Context, hwnd: Option<isize>) -> Option<TrayState> {
         ))
         .with_icon(icon);
 
-    #[cfg(target_os = "macos")]
-    {
-        builder = builder.with_icon_as_template(true);
-    }
     // Windows convention: left click opens the window, right click shows the menu.
     #[cfg(target_os = "windows")]
-    {
-        builder = builder.with_menu_on_left_click(false);
-    }
+    let builder = builder.with_menu_on_left_click(false);
 
     match builder.build() {
         Ok(tray) => {
@@ -1538,6 +1472,7 @@ pub fn run_setup_gui(start_hidden: bool) -> Result<(), String> {
                 .with_min_inner_size([480.0, 440.0])
                 .with_visible(!start_hidden),
         ),
+        event_loop_builder: agent_app_hook(),
         ..Default::default()
     };
 
@@ -1551,6 +1486,23 @@ pub fn run_setup_gui(start_hidden: bool) -> Result<(), String> {
         }),
     )
     .map_err(|e| format!("Kurulum penceresi açılamadı: {}", e))
+}
+
+/// Keeps the right-click menu's folder list fresh while CraftDrop runs.
+fn spawn_menu_refresher() {
+    std::thread::spawn(|| {
+        #[cfg(target_os = "macos")]
+        {
+            crate::quickmenu::ensure_finder_extension_enabled();
+            crate::install::upgrade_quick_action();
+        }
+        loop {
+            std::thread::sleep(crate::quickmenu::REFRESH_INTERVAL);
+            if let Err(e) = crate::quickmenu::refresh_cache() {
+                logger::info(&format!("Menü klasör listesi yenilenemedi: {}", e));
+            }
+        }
+    });
 }
 
 /// Background update check timing.
@@ -1677,6 +1629,7 @@ impl SetupApp {
             quitting: false,
         };
         app.test_connection();
+        spawn_menu_refresher();
         app
     }
 
@@ -1725,6 +1678,10 @@ impl SetupApp {
         };
         match McpClient::connect(&cli_path).and_then(|mut c| c.list_accounts()) {
             Ok(accounts) => {
+                let choices = build_folder_choices(&accounts);
+                if !choices.is_empty() {
+                    crate::quickmenu::write_cache(&choices);
+                }
                 let summary = if accounts.is_empty() {
                     "Bağlantı başarılı ancak henüz hesap bulunamadı.".to_string()
                 } else {
@@ -2467,6 +2424,392 @@ impl eframe::App for SetupApp {
                 // 4. Auto-update card
                 self.render_update_card(ui, ctx);
                 });
+            });
+    }
+}
+
+/// One transfer asked for from the right-click menu.
+pub struct QuickJob {
+    pub files: Vec<PathBuf>,
+    pub account: String,
+    pub folder_path: String,
+}
+
+enum QuickState {
+    /// Popup mode (Windows): the folder menu is shown on the first frame.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    Menu(Vec<PathBuf>),
+    Working,
+    Done(String),
+    Failed(String),
+}
+
+struct QuickDropApp {
+    label: String,
+    state: QuickState,
+    rx: Option<mpsc::Receiver<Result<String, String>>>,
+    done_at: Option<Instant>,
+    view: Option<isize>,
+}
+
+const QUICK_CARD: [f32; 2] = [420.0, 132.0];
+
+fn quick_label(files: &[PathBuf]) -> String {
+    if files.len() == 1 {
+        files[0]
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "1 dosya".into())
+    } else {
+        format!("{} dosya", files.len())
+    }
+}
+
+fn spawn_quick_jobs(jobs: Vec<QuickJob>, ctx: egui::Context) -> mpsc::Receiver<Result<String, String>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut summaries = Vec::new();
+        let mut result = Ok(());
+        for job in &jobs {
+            match crate::quickmenu::transfer(&job.files, &job.account, &job.folder_path) {
+                Ok(s) => summaries.push(s),
+                Err(e) => {
+                    logger::error(&format!("Menüden aktarım hatası: {}", e));
+                    result = Err(e);
+                    break;
+                }
+            }
+        }
+        let _ = tx.send(result.map(|_| summaries.join("\n")));
+        ctx.request_repaint();
+    });
+    rx
+}
+
+/// The handle muda needs to pop a menu up: an HWND on Windows, an NSView on macOS.
+fn popup_view_handle(cc: &eframe::CreationContext<'_>) -> Option<isize> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match cc.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(w) => Some(w.hwnd.get()),
+        RawWindowHandle::AppKit(a) => Some(a.ns_view.as_ptr() as isize),
+        _ => None,
+    }
+}
+
+fn run_quick_window(label: String, start: impl FnOnce(&egui::Context) -> QuickState + 'static, popup: bool) -> Result<(), String> {
+    let options = eframe::NativeOptions {
+        viewport: with_app_icon(
+            egui::ViewportBuilder::default()
+                .with_title("CraftDrop")
+                .with_inner_size(QUICK_CARD)
+                .with_resizable(false)
+                .with_decorations(false)
+                .with_transparent(true)
+                .with_always_on_top()
+                .with_taskbar(!popup),
+        ),
+        centered: true,
+        event_loop_builder: agent_app_hook(),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "CraftDrop",
+        options,
+        Box::new(move |cc| {
+            apply_pro_theme(&cc.egui_ctx);
+            let view = popup_view_handle(cc);
+            let state = start(&cc.egui_ctx);
+            let rx = None;
+            Ok(Box::new(QuickDropApp { label, state, rx, done_at: None, view }))
+        }),
+    )
+    .map_err(|e| format!("Aktarım penceresi açılamadı: {}", e))
+}
+
+/// Carries out transfers chosen in the Finder menu in a small card that
+/// closes itself on success; on failure it stays with the reason.
+pub fn run_quick_drop(jobs: Vec<QuickJob>) -> Result<(), String> {
+    let files: Vec<PathBuf> = jobs.iter().flat_map(|j| j.files.clone()).collect();
+    let label = quick_label(&files);
+    let jobs = std::cell::RefCell::new(Some(jobs));
+    run_quick_window(
+        label,
+        move |ctx| {
+            QUICK_JOBS_RX.with(|r| *r.borrow_mut() = jobs.borrow_mut().take().map(|j| spawn_quick_jobs(j, ctx.clone())));
+            QuickState::Working
+        },
+        false,
+    )
+}
+
+/// Pops the account → folder menu up at the mouse (used by the Quick Action
+/// and the Windows right-click entry), then carries out the choice.
+pub fn run_menu_popup(files: Vec<PathBuf>) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        // A native menu at the mouse, before any window: a menu opened from
+        // inside a frame is not drawn on macOS.
+        let Some(cache) = load_menu_cache() else {
+            return run_gui(files);
+        };
+        return match show_folder_popup(None, &cache) {
+            Some(Some(i)) => {
+                let c = &cache.choices[i];
+                run_quick_drop(vec![QuickJob { files, account: c.account.clone(), folder_path: c.path.clone() }])
+            }
+            Some(None) => run_gui(files),
+            None => Ok(()),
+        };
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let label = quick_label(&files);
+        run_quick_window(label, move |_| QuickState::Menu(files), true)
+    }
+}
+
+fn load_menu_cache() -> Option<crate::quickmenu::CachedMenu> {
+    crate::quickmenu::read_cache().or_else(|| {
+        let _ = crate::quickmenu::refresh_cache();
+        crate::quickmenu::read_cache()
+    })
+}
+
+thread_local! {
+    static QUICK_JOBS_RX: std::cell::RefCell<Option<mpsc::Receiver<Result<String, String>>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+struct PopupNode {
+    name: String,
+    choice: Option<usize>,
+    children: Vec<PopupNode>,
+}
+
+fn popup_tree(choices: &[crate::quickmenu::CachedChoice], account: &str) -> Vec<PopupNode> {
+    let mut roots: Vec<PopupNode> = Vec::new();
+    for (i, c) in choices.iter().enumerate().filter(|(_, c)| c.account == account) {
+        let mut level = &mut roots;
+        let segs: Vec<&str> = c.display.split('/').filter(|s| !s.is_empty()).collect();
+        for (n, seg) in segs.iter().enumerate() {
+            let pos = match level.iter().position(|x| x.name == *seg) {
+                Some(p) => p,
+                None => {
+                    level.push(PopupNode { name: seg.to_string(), choice: None, children: Vec::new() });
+                    level.len() - 1
+                }
+            };
+            if n + 1 == segs.len() {
+                level[pos].choice = Some(i);
+            }
+            level = &mut level[pos].children;
+        }
+    }
+    roots
+}
+
+/// Windows treats "&" in menu text as a shortcut marker.
+fn menu_text(s: &str) -> String {
+    if cfg!(target_os = "windows") {
+        s.replace('&', "&&")
+    } else {
+        s.to_string()
+    }
+}
+
+fn append_popup_nodes(sub: &tray_icon::menu::Submenu, nodes: &[PopupNode]) {
+    use tray_icon::menu::Submenu;
+    for n in nodes {
+        if n.children.is_empty() {
+            if let Some(c) = n.choice {
+                let _ = sub.append(&MenuItem::with_id(format!("c{}", c), menu_text(&n.name), true, None));
+            }
+            continue;
+        }
+        let child = Submenu::new(menu_text(&n.name), true);
+        if let Some(c) = n.choice {
+            let _ = child.append(&MenuItem::with_id(
+                format!("c{}", c),
+                menu_text(&format!("“{}” klasörüne aktar", n.name)),
+                true,
+                None,
+            ));
+            let _ = child.append(&PredefinedMenuItem::separator());
+        }
+        append_popup_nodes(&child, &n.children);
+        let _ = sub.append(&child);
+    }
+}
+
+/// Shows the folder menu and returns what was picked: Some(Some(i)) a folder,
+/// Some(None) "another folder", None nothing.
+fn show_folder_popup(view: Option<isize>, cache: &crate::quickmenu::CachedMenu) -> Option<Option<usize>> {
+    use tray_icon::menu::{ContextMenu, Submenu};
+    let root = Submenu::new("CraftDrop", true);
+    let recent: Vec<usize> = cache.recent.iter().copied().filter(|&i| i < cache.choices.len()).take(5).collect();
+    if !recent.is_empty() {
+        let _ = root.append(&MenuItem::new("Son kullanılanlar", false, None));
+        for i in recent {
+            let c = &cache.choices[i];
+            let _ = root.append(&MenuItem::with_id(
+                format!("c{}", i),
+                menu_text(&format!("{}  —  {}", c.display, c.account_label)),
+                true,
+                None,
+            ));
+        }
+        let _ = root.append(&PredefinedMenuItem::separator());
+    }
+    let mut seen: Vec<&str> = Vec::new();
+    for c in &cache.choices {
+        if seen.contains(&c.account.as_str()) {
+            continue;
+        }
+        seen.push(&c.account);
+        let acc = Submenu::new(menu_text(&format!("{}  ·  {}", c.account_label, c.kind)), true);
+        append_popup_nodes(&acc, &popup_tree(&cache.choices, &c.account));
+        let _ = root.append(&acc);
+    }
+    let _ = root.append(&PredefinedMenuItem::separator());
+    let _ = root.append(&MenuItem::with_id("other", "Başka klasör seç…", true, None));
+
+    while MenuEvent::receiver().try_recv().is_ok() {}
+    #[cfg(target_os = "macos")]
+    unsafe {
+        use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSEvent, NSMenu};
+        let _ = view;
+        let mtm = objc2_foundation::MainThreadMarker::new().expect("main thread");
+        let app = NSApplication::sharedApplication(mtm);
+        app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+        app.finishLaunching();
+        #[allow(deprecated)]
+        app.activateIgnoringOtherApps(true);
+        let menu: &NSMenu = &*(root.ns_menu() as *const NSMenu);
+        menu.popUpMenuPositioningItem_atLocation_inView(None, NSEvent::mouseLocation(), None);
+    }
+    #[cfg(target_os = "windows")]
+    if let Some(hwnd) = view {
+        unsafe { root.show_context_menu_for_hwnd(hwnd, None) };
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let _ = view;
+    let ev = MenuEvent::receiver().try_recv().ok();
+    logger::info(&format!("Klasör menüsü kapandı, seçim: {:?}", ev.as_ref().map(|e| e.id.0.clone())));
+    let ev = ev?;
+    let id = ev.id.0.as_str();
+    if id == "other" {
+        return Some(None);
+    }
+    id.strip_prefix('c').and_then(|n| n.parse().ok()).map(Some)
+}
+
+impl QuickDropApp {
+    fn run_popup(&mut self, ctx: &egui::Context, files: Vec<PathBuf>) {
+        let cache = load_menu_cache();
+        logger::info(&format!(
+            "Klasör menüsü: görünüm={}, önbellek={} klasör",
+            self.view.is_some(),
+            cache.as_ref().map(|c| c.choices.len()).unwrap_or(0)
+        ));
+        let picked = match (self.view, &cache) {
+            (Some(view), Some(cache)) => show_folder_popup(Some(view), cache),
+            _ => Some(None), // no menu possible: fall back to the picker window
+        };
+        match picked {
+            Some(Some(i)) => {
+                let c = &cache.as_ref().unwrap().choices[i];
+                let job = QuickJob { files, account: c.account.clone(), folder_path: c.path.clone() };
+                self.rx = Some(spawn_quick_jobs(vec![job], ctx.clone()));
+                self.state = QuickState::Working;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+            Some(None) => {
+                if let Ok(exe) = std::env::current_exe() {
+                    let _ = std::process::Command::new(exe).args(&files).spawn();
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            None => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+        }
+    }
+}
+
+impl eframe::App for QuickDropApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0, 0.0, 0.0, 0.0]
+    }
+
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let QuickState::Menu(files) = &self.state {
+            let files = files.clone();
+            self.state = QuickState::Working;
+            self.run_popup(ctx, files);
+            if self.rx.is_none() {
+                return;
+            }
+        }
+        if self.rx.is_none() {
+            self.rx = QUICK_JOBS_RX.with(|r| r.borrow_mut().take());
+        }
+        if let Some(Ok(res)) = self.rx.as_ref().map(|rx| rx.try_recv()) {
+            self.state = match res {
+                Ok(s) => {
+                    self.done_at = Some(Instant::now());
+                    QuickState::Done(s)
+                }
+                Err(e) => QuickState::Failed(e),
+            };
+        }
+        if let Some(t) = self.done_at {
+            let left = Duration::from_millis(1600).saturating_sub(t.elapsed());
+            if left.is_zero() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            } else {
+                ctx.request_repaint_after(left);
+            }
+        }
+
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::none()
+                    .fill(BG_CANVAS)
+                    .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .rounding(egui::Rounding::same(12.0))
+                    .inner_margin(egui::Margin::same(18.0)),
+            )
+            .show(ctx, |ui| match &self.state {
+                QuickState::Menu(_) | QuickState::Working => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(egui::RichText::new("Aktarılıyor…").size(16.0).strong().color(TEXT_PRIMARY));
+                    });
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new(&self.label).color(TEXT_SECONDARY));
+                }
+                QuickState::Done(summary) => {
+                    ui.label(
+                        egui::RichText::new("✔ Aktarıldı")
+                            .size(16.0)
+                            .strong()
+                            .color(egui::Color32::from_rgb(34, 197, 94)),
+                    );
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new(summary).color(TEXT_SECONDARY));
+                }
+                QuickState::Failed(err) => {
+                    ui.label(
+                        egui::RichText::new("Aktarılamadı")
+                            .size(16.0)
+                            .strong()
+                            .color(egui::Color32::from_rgb(239, 68, 68)),
+                    );
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new(err).color(TEXT_SECONDARY));
+                    ui.add_space(8.0);
+                    if ui.button("Kapat").clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                }
             });
     }
 }

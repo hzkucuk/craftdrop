@@ -24,8 +24,8 @@ It brings classic Microsoft Outlook's *"drag a file straight into a mail folder"
 - **Hover Drop Shelf (macOS):** While you drag a file over MailCraft, Thunderbird, or Outlook, a small floating drop area appears next to the cursor; drop the file there to file it into a MailCraft folder or hand it to that mail client. Can be turned off in Settings.
 - **Automatic Updates:** CraftDrop checks GitHub Releases in the background and offers a one-click update from Settings or the menu bar. On macOS the download is accepted only if it is signed by the expected Developer ID. Command line: `craftdrop update` (`--check` to only check).
 - **One-Command OS Right-Click Integration:**
-  - **macOS:** Finder **Right-Click › Quick Actions › CraftDrop — MailCraft Klasörüne Aktar**
-  - **Windows:** Explorer **Right-Click › Send to › CraftDrop (MailCraft)** (multi-file) & **Right-Click › CraftDrop** (single file, no admin rights required).
+  - **macOS:** Finder **Right-Click › CraftDrop › account › folder** (opens on hover) and **Right-Click › Quick Actions › CraftDrop** (the same menu at the mouse).
+  - **Windows:** Explorer **Right-Click › CraftDrop › account › folder** (multiple files too, no admin rights required) and **Right-Click › Send to › CraftDrop (MailCraft)**.
 - **Full UTF-8 / International Filename Support:** RFC 2047 / RFC 5987 MIME encoding and Unicode NFC normalization keep non-ASCII filenames intact across macOS and Windows.
 - **Headless CLI Mode:** Scriptable flags for batch archiving and automation.
 
@@ -95,9 +95,11 @@ cargo build --release
 ## Usage
 
 ### Right-Click Menu
-- **macOS:** Select one or more files in Finder → **Right-Click › Quick Actions › CraftDrop — MailCraft Klasörüne Aktar**
-- **Windows (multiple files):** Select files in Explorer → **Right-Click › Send to › CraftDrop (MailCraft)**
-- **Windows (single file):** **Right-Click › CraftDrop — MailCraft Klasörüne Aktar**
+The menu lists recently used folders first, then each account with its folder tree; clicking a folder sends the files and a small card shows the result, then closes itself. **Başka klasör seç…** opens the full window. The folder list refreshes every 10 minutes while CraftDrop runs and after every transfer.
+
+- **macOS:** Select one or more files in Finder → **Right-Click › CraftDrop**. The Finder extension is turned on at first launch (it can be turned off in System Settings › General › Login Items & Extensions).
+  - In **Desktop** and **Documents** synced with iCloud Drive, macOS does not allow this menu; there **Right-Click › Quick Actions › CraftDrop** opens the same menu at the mouse.
+- **Windows:** Select files in Explorer → **Right-Click › CraftDrop** (on Windows 11 under **Show more options**). **Right-Click › Send to › CraftDrop (MailCraft)** opens the full window.
 
 ### Command Line (CLI)
 

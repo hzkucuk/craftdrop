@@ -43,6 +43,28 @@ pub fn is_installed() -> bool {
     }
 }
 
+/// macOS: rewrites a Quick Action installed by an older CraftDrop, which
+/// opened the big window instead of the folder menu.
+#[cfg(target_os = "macos")]
+pub fn upgrade_quick_action() {
+    let Some(doc) = crate::mailcraft::home_dir().map(|h| {
+        h.join("Library")
+            .join("Services")
+            .join(MACOS_WORKFLOW_NAME)
+            .join("Contents")
+            .join("document.wflow")
+    }) else {
+        return;
+    };
+    match fs::read_to_string(&doc) {
+        Ok(text) if !text.contains("--menu") => match install_macos() {
+            Ok(_) => crate::logger::info("Hızlı İşlem klasör menüsüne güncellendi."),
+            Err(e) => crate::logger::error(&format!("Hızlı İşlem güncellenemedi: {}", e)),
+        },
+        _ => {}
+    }
+}
+
 pub fn install() -> Result<String, String> {
     #[cfg(target_os = "macos")]
     {
@@ -209,7 +231,7 @@ fn install_macos() -> Result<String, String> {
 					<key>COMMAND_STRING</key>
 					<string>BIN="/Applications/CraftDrop.app/Contents/MacOS/craftdrop"
 [ -x "$BIN" ] || BIN="$HOME/.local/bin/craftdrop"
-nohup "$BIN" "$@" &gt;/dev/null 2&gt;&amp;1 &amp;
+nohup "$BIN" --menu "$@" &gt;/dev/null 2&gt;&amp;1 &amp;
 exit 0</string>
 					<key>CheckedForUserDefaultShell</key>
 					<true/>
@@ -429,31 +451,14 @@ fn install_windows() -> Result<String, String> {
         .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_script])
         .status();
 
-    // 2. Direct right-click context menu entry (HKCU — no admin privileges required)
-    let cmd_val = format!("\"{}\" \"%1\"", target_bin.to_string_lossy());
-    let _ = hidden_command("reg")
-        .args([
-            "add",
-            r"HKCU\Software\Classes\*\shell\CraftDrop",
-            "/ve",
-            "/d",
-            "CraftDrop — MailCraft Klasörüne Aktar",
-            "/f",
-        ])
-        .status();
-    let _ = hidden_command("reg")
-        .args([
-            "add",
-            r"HKCU\Software\Classes\*\shell\CraftDrop\command",
-            "/ve",
-            "/d",
-            &cmd_val,
-            "/f",
-        ])
-        .status();
+    // 2. Right-click menu CraftDrop → account → folder (HKCU, no admin needed),
+    //    built from the cached folder list; without one, just "choose a folder".
+    if crate::quickmenu::refresh_cache().map_or(true, |n| n == 0) {
+        refresh_explorer_menu(&[], &[]);
+    }
 
     Ok(format!(
-        "Windows kurulumu tamamlandı!\n- Program: {}\n- Çoklu dosya için: Sağ Tık > Gönder (Send to) > CraftDrop (MailCraft)\n- Tek dosya için: Sağ Tık > CraftDrop — MailCraft Klasörüne Aktar",
+        "Windows kurulumu tamamlandı!\n- Program: {}\n- Çoklu dosya için: Sağ Tık > Gönder (Send to) > CraftDrop (MailCraft)\n- Klasör menüsü: Sağ Tık > CraftDrop > hesap > klasör (Windows 11'de \"Diğer seçenekleri göster\" altında)",
         target_bin.display()
     ))
 }
@@ -469,9 +474,7 @@ fn uninstall_windows() -> Result<String, String> {
             .join("CraftDrop (MailCraft).lnk");
         let _ = fs::remove_file(sendto_lnk);
     }
-    let _ = hidden_command("reg")
-        .args(["delete", r"HKCU\Software\Classes\*\shell\CraftDrop", "/f"])
-        .status();
+    explorer_menu::delete_tree(explorer_menu::ROOT);
 
     Ok("Windows sağ tık ve SendTo entegrasyonu kaldırıldı.".to_string())
 }
@@ -605,4 +608,262 @@ pub fn set_autostart(enabled: bool) -> Result<String, String> {
         let _ = enabled;
         Err("Bu platformda otomatik başlatma desteklenmiyor.".to_string())
     }
+}
+
+/// The Explorer right-click menu: CraftDrop → account → folder tree, written
+/// as cascading verbs under HKCU\Software\Classes\*\shell\CraftDrop.
+#[cfg(target_os = "windows")]
+mod explorer_menu {
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegGetValueW,
+        RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD,
+        REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ,
+    };
+
+    pub const ROOT: &str = r"Software\Classes\*\shell\CraftDrop";
+    pub const SEPARATOR_BEFORE: u32 = 0x20;
+    pub const SEPARATOR_AFTER: u32 = 0x40;
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    pub struct Key(HKEY);
+
+    impl Drop for Key {
+        fn drop(&mut self) {
+            unsafe { RegCloseKey(self.0) };
+        }
+    }
+
+    pub fn create(path: &str) -> Option<Key> {
+        let mut hk: HKEY = std::ptr::null_mut();
+        let rc = unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                wide(path).as_ptr(),
+                0,
+                std::ptr::null(),
+                REG_OPTION_NON_VOLATILE,
+                KEY_READ | KEY_WRITE,
+                std::ptr::null(),
+                &mut hk,
+                std::ptr::null_mut(),
+            )
+        };
+        (rc == ERROR_SUCCESS).then_some(Key(hk))
+    }
+
+    impl Key {
+        pub fn set_str(&self, name: &str, value: &str) {
+            let v = wide(value);
+            unsafe {
+                RegSetValueExW(
+                    self.0,
+                    wide(name).as_ptr(),
+                    0,
+                    REG_SZ,
+                    v.as_ptr() as *const u8,
+                    (v.len() * 2) as u32,
+                )
+            };
+        }
+
+        pub fn set_dword(&self, name: &str, value: u32) {
+            unsafe {
+                RegSetValueExW(
+                    self.0,
+                    wide(name).as_ptr(),
+                    0,
+                    REG_DWORD,
+                    &value as *const u32 as *const u8,
+                    4,
+                )
+            };
+        }
+
+        pub fn get_str(&self, name: &str) -> Option<String> {
+            let mut buf = vec![0u16; 256];
+            let mut size = (buf.len() * 2) as u32;
+            let rc = unsafe {
+                RegGetValueW(
+                    self.0,
+                    std::ptr::null(),
+                    wide(name).as_ptr(),
+                    RRF_RT_REG_SZ,
+                    std::ptr::null_mut(),
+                    buf.as_mut_ptr() as *mut std::ffi::c_void,
+                    &mut size,
+                )
+            };
+            if rc != ERROR_SUCCESS {
+                return None;
+            }
+            let len = (size as usize / 2).saturating_sub(1);
+            Some(String::from_utf16_lossy(&buf[..len]))
+        }
+
+        pub fn delete_value(&self, name: &str) {
+            unsafe { RegDeleteValueW(self.0, wide(name).as_ptr()) };
+        }
+    }
+
+    pub fn delete_tree(path: &str) {
+        unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, wide(path).as_ptr()) };
+    }
+}
+
+#[cfg(target_os = "windows")]
+struct MenuNode {
+    name: String,
+    choice: Option<usize>,
+    children: Vec<MenuNode>,
+}
+
+/// Rewrites the Explorer menu from the folder list (only when it changed).
+#[cfg(target_os = "windows")]
+pub fn refresh_explorer_menu(choices: &[crate::mailcraft::FolderChoice], recent: &[usize]) {
+    use explorer_menu::*;
+    use std::hash::{Hash, Hasher};
+
+    let Ok(exe) = env::current_exe() else { return };
+    let exe = exe.to_string_lossy().to_string();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (2u8, &exe, recent).hash(&mut h);
+    for c in choices {
+        (&c.account_id, &c.account_label, &c.folder_path, c.display_path()).hash(&mut h);
+    }
+    let hash = format!("{:016x}", h.finish());
+
+    let Some(root) = create(ROOT) else { return };
+    if root.get_str("MenuHash").as_deref() == Some(hash.as_str()) {
+        return;
+    }
+    // Replace the old single-command entry and the previous tree.
+    root.delete_value("");
+    delete_tree(&format!(r"{}\command", ROOT));
+    delete_tree(&format!(r"{}\shell", ROOT));
+    root.set_str("MUIVerb", "CraftDrop");
+    root.set_str("Icon", &format!("{},0", exe));
+    root.set_str("SubCommands", "");
+
+    // "&" marks a shortcut letter in menu text.
+    let text = |s: &str| s.replace('&', "&&");
+    let quote = |s: &str| s.replace('"', "");
+    let send = |c: &crate::mailcraft::FolderChoice| {
+        format!(
+            "\"{}\" --quick --account \"{}\" --folder \"{}\" \"%1\"",
+            exe,
+            quote(&c.account_id),
+            quote(&c.folder_path)
+        )
+    };
+    let mut n = 0usize;
+    let mut next = || {
+        n += 1;
+        format!("i{:04}", n)
+    };
+    let add = |parent: &str, key: &str, label: &str, flags: u32, command: Option<String>| -> String {
+        let path = format!(r"{}\{}", parent, key);
+        if let Some(k) = create(&path) {
+            k.set_str("MUIVerb", &text(label));
+            if flags != 0 {
+                k.set_dword("CommandFlags", flags);
+            }
+            match command {
+                Some(cmd) => {
+                    if let Some(c) = create(&format!(r"{}\command", path)) {
+                        c.set_str("", &cmd);
+                    }
+                }
+                None => k.set_str("SubCommands", ""),
+            }
+        }
+        format!(r"{}\shell", path)
+    };
+
+    let top = format!(r"{}\shell", ROOT);
+    let recent: Vec<usize> = recent.iter().copied().filter(|&i| i < choices.len()).take(5).collect();
+    for (pos, &i) in recent.iter().enumerate() {
+        let c = &choices[i];
+        let flags = if pos + 1 == recent.len() { SEPARATOR_AFTER } else { 0 };
+        add(&top, &next(), &format!("{}  —  {}", c.display_path(), c.account_label), flags, Some(send(c)));
+    }
+
+    fn insert(nodes: &mut Vec<MenuNode>, segs: &[&str], idx: usize) {
+        let Some((first, rest)) = segs.split_first() else { return };
+        let pos = match nodes.iter().position(|x| x.name == *first) {
+            Some(p) => p,
+            None => {
+                nodes.push(MenuNode { name: first.to_string(), choice: None, children: Vec::new() });
+                nodes.len() - 1
+            }
+        };
+        if rest.is_empty() {
+            nodes[pos].choice = Some(idx);
+        } else {
+            insert(&mut nodes[pos].children, rest, idx);
+        }
+    }
+
+    // (account id, label, folder tree) in the order of `choices`.
+    let mut accounts: Vec<(String, String, Vec<MenuNode>)> = Vec::new();
+    for (i, c) in choices.iter().enumerate() {
+        let pos = match accounts.iter().position(|(id, _, _)| *id == c.account_id) {
+            Some(p) => p,
+            None => {
+                let label = format!("{}  ·  {}", c.account_label, c.protocol.badge());
+                accounts.push((c.account_id.clone(), label, Vec::new()));
+                accounts.len() - 1
+            }
+        };
+        let segs: Vec<&str> = c.display_path().split('/').filter(|s| !s.is_empty()).collect();
+        insert(&mut accounts[pos].2, &segs, i);
+    }
+
+    fn write_nodes(
+        parent: &str,
+        nodes: &[MenuNode],
+        choices: &[crate::mailcraft::FolderChoice],
+        next: &mut dyn FnMut() -> String,
+        add: &dyn Fn(&str, &str, &str, u32, Option<String>) -> String,
+        send: &dyn Fn(&crate::mailcraft::FolderChoice) -> String,
+    ) {
+        for node in nodes {
+            match (node.children.is_empty(), node.choice) {
+                (true, Some(c)) => {
+                    add(parent, &next(), &node.name, 0, Some(send(&choices[c])));
+                }
+                (true, None) => {}
+                (false, choice) => {
+                    let sub = add(parent, &next(), &node.name, 0, None);
+                    if let Some(c) = choice {
+                        add(
+                            &sub,
+                            &next(),
+                            &format!("“{}” klasörüne aktar", node.name),
+                            SEPARATOR_AFTER,
+                            Some(send(&choices[c])),
+                        );
+                    }
+                    write_nodes(&sub, &node.children, choices, next, add, send);
+                }
+            }
+        }
+    }
+
+    for (_, label, nodes) in &accounts {
+        let sub = add(&top, &next(), label, 0, None);
+        write_nodes(&sub, nodes, choices, &mut next, &add, &send);
+    }
+    add(
+        &top,
+        &next(),
+        "Başka klasör seç…",
+        if choices.is_empty() { 0 } else { SEPARATOR_BEFORE },
+        Some(format!("\"{}\" --quick \"%1\"", exe)),
+    );
+    root.set_str("MenuHash", &hash);
+    crate::logger::info(&format!("Sağ tık menüsü yazıldı ({} klasör).", choices.len()));
 }

@@ -24,8 +24,8 @@ Klasik Microsoft Outlook'taki *"dosyayı doğrudan klasöre sürükle-bırak"* d
 - **Sürüklerken Bırakma Alanı (macOS):** Bir dosyayı MailCraft, Thunderbird veya Outlook üzerine sürüklediğinizde imlecin yanında küçük bir bırakma alanı açılır; dosyayı oraya bırakarak MailCraft klasörüne aktarabilir ya da o posta istemcisine verebilirsiniz. Ayarlardan kapatılabilir.
 - **Otomatik Güncelleme:** CraftDrop arka planda GitHub Releases'ı kontrol eder; güncellemeyi Ayarlar penceresinden veya menü çubuğundan tek tıkla kurabilirsiniz. macOS'ta indirilen dosya yalnızca beklenen Developer ID ile imzalıysa kabul edilir. Komut satırı: `craftdrop update` (yalnızca kontrol için `--check`).
 - **Tek Komutla Sağ Tık Kurulumu:**
-  - **macOS:** Finder **Sağ Tık › Hızlı İşlemler › CraftDrop — MailCraft Klasörüne Aktar**
-  - **Windows:** Explorer **Sağ Tık › Gönder (Send to) › CraftDrop (MailCraft)** (çoklu dosya) ve **Sağ Tık › CraftDrop** (tek dosya, yönetici izni gerektirmez).
+  - **macOS:** Finder **Sağ Tık › CraftDrop › hesap › klasör** (üzerine gelince açılan menü) ve **Sağ Tık › Hızlı İşlemler › CraftDrop** (farenin yanında aynı menü).
+  - **Windows:** Explorer **Sağ Tık › CraftDrop › hesap › klasör** (çoklu dosya dahil, yönetici izni gerektirmez) ve **Sağ Tık › Gönder (Send to) › CraftDrop (MailCraft)**.
 - **Tam Türkçe Karakter Desteği:** RFC 2047 / RFC 5987 ve macOS NFC normalizasyonu sayesinde `ğ, ü, ş, ı, İ, ö, ç` içeren dosya adları bozulmadan aktarılır.
 - **Komut Satırı (CLI) Modu:** Script ve toplu arşivleme işleri için arayüz açmadan doğrudan klasöre aktarım.
 
@@ -76,9 +76,11 @@ Detaylı kurulum adımları ve sorun giderme için: **[docs/INSTALL.md](docs/INS
 ## Kullanım
 
 ### Sağ Tık Menüsü
-- **macOS:** Finder'da 1 veya daha fazla dosya seçin → **Sağ Tık › Hızlı İşlemler › CraftDrop — MailCraft Klasörüne Aktar**
-- **Windows (çoklu dosya):** Explorer'da dosyaları seçin → **Sağ Tık › Gönder (Send to) › CraftDrop (MailCraft)**
-- **Windows (tek dosya):** **Sağ Tık › CraftDrop — MailCraft Klasörüne Aktar**
+Menüde en üstte son kullanılan klasörler, altında hesaplar ve klasör ağacı yer alır; bir klasöre tıklamak dosyaları aktarır, küçük bir kart sonucu gösterip kendiliğinden kapanır. **Başka klasör seç…** tam pencereyi açar. Klasör listesi CraftDrop çalışırken 10 dakikada bir ve her aktarımdan sonra yenilenir.
+
+- **macOS:** Finder'da 1 veya daha fazla dosya seçin → **Sağ Tık › CraftDrop**. Finder eklentisi ilk açılışta etkinleşir (Sistem Ayarları › Genel › Giriş Öğeleri ve Uzantılar'dan kapatılabilir).
+  - iCloud Drive'a eşitlenen **Masaüstü** ve **Belgeler** klasörlerinde macOS bu menüye izin vermez; orada **Sağ Tık › Hızlı İşlemler › CraftDrop** aynı menüyü farenin yanında açar.
+- **Windows:** Explorer'da dosyaları seçin → **Sağ Tık › CraftDrop** (Windows 11'de **Diğer seçenekleri göster** altında). Ayrıca **Sağ Tık › Gönder (Send to) › CraftDrop (MailCraft)** tam pencereyi açar.
 
 ### Komut Satırı (CLI)
 ```bash

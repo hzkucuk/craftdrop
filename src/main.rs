@@ -6,6 +6,7 @@ mod gui;
 mod install;
 mod logger;
 mod mailcraft;
+mod quickmenu;
 mod settings;
 mod updater;
 
@@ -52,6 +53,16 @@ struct Cli {
     /// Start minimized in the menu bar / system tray (used for Start at Login)
     #[arg(long)]
     tray: bool,
+
+    /// With --account and --folder: show a small progress window instead of
+    /// printing (used by the right-click menu)
+    #[arg(long, hide = true)]
+    quick: bool,
+
+    /// Pop the account → folder menu up at the mouse for FILEs (used by the
+    /// Quick Action and the Windows right-click entry)
+    #[arg(long, hide = true)]
+    menu: bool,
 }
 
 #[derive(Subcommand, Debug)]
@@ -203,6 +214,13 @@ fn run_drop(cli: Cli) -> ExitCode {
         .collect();
 
     if valid_files.is_empty() {
+        // Started by the Finder extension: carry out what its menu asked for.
+        if !cli.tray {
+            let requests = quickmenu::take_pending_requests();
+            if !requests.is_empty() {
+                return run_menu_requests(requests);
+            }
+        }
         return match gui::run_setup_gui(cli.tray) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
@@ -213,7 +231,23 @@ fn run_drop(cli: Cli) -> ExitCode {
         };
     }
 
+    if cli.menu {
+        return finish_gui(gui::run_menu_popup(valid_files));
+    }
+
     // Headless CLI mode if --account and --folder are provided
+    // From the Explorer menu: gather the files of one multi-selection first.
+    if cli.quick {
+        return match quickmenu::queue_and_collect(
+            valid_files,
+            cli.account.unwrap_or_default(),
+            cli.folder.unwrap_or_default(),
+        ) {
+            Some(requests) if !requests.is_empty() => run_menu_requests(requests),
+            _ => ExitCode::SUCCESS,
+        };
+    }
+
     if let (Some(acc_query), Some(folder_query)) = (cli.account, cli.folder) {
         return run_headless(valid_files, &acc_query, &folder_query, cli.combined, cli.subject);
     }
@@ -227,6 +261,36 @@ fn run_drop(cli: Cli) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn finish_gui(result: Result<(), String>) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            logger::error(&e);
+            eprintln!("Hata: {}", e);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Requests with a folder run in the small progress window; the files of
+/// "choose another folder" requests open in the folder picker.
+fn run_menu_requests(requests: Vec<quickmenu::DropRequest>) -> ExitCode {
+    let (direct, pick): (Vec<_>, Vec<_>) = requests.into_iter().partition(|r| r.has_target());
+    if !direct.is_empty() {
+        // One job per folder, whatever the number of requests.
+        let mut jobs: Vec<gui::QuickJob> = Vec::new();
+        for r in direct {
+            match jobs.iter_mut().find(|j| j.account == r.account && j.folder_path == r.path) {
+                Some(j) => j.files.extend(r.files),
+                None => jobs.push(gui::QuickJob { files: r.files, account: r.account, folder_path: r.path }),
+            }
+        }
+        return finish_gui(gui::run_quick_drop(jobs));
+    }
+    let files: Vec<PathBuf> = pick.into_iter().flat_map(|r| r.files).collect();
+    finish_gui(gui::run_gui(files))
 }
 
 fn run_headless(
