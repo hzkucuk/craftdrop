@@ -319,8 +319,11 @@ pub fn launch_installer(prepared: &PreparedUpdate) -> Result<(), String> {
             .join("craftdrop_update")
             .join("install_update.sh");
         let script = r#"#!/bin/sh
-PID="$1"; MNT="$2"; APP="$3"; LOG="$4"
+PID="$1"; MNT="$2"; APP="$3"; LOG="$4"; DMG="$5"
 log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] [UPDATER] $*" >> "$LOG"; }
+# Remove the downloaded DMG and this script however the install ends.
+cleanup() { rm -f "$DMG" "$0"; }
+trap cleanup EXIT
 i=0
 while kill -0 "$PID" 2>/dev/null; do i=$((i+1)); [ $i -gt 150 ] && break; sleep 0.2; done
 log "Güncelleme kuruluyor: $APP"
@@ -345,6 +348,7 @@ else
   rm -rf "$APP"; mv "$BACKUP" "$APP"
 fi
 hdiutil detach "$MNT" -quiet || hdiutil detach "$MNT" -force -quiet
+unset CRAFTDROP_FAKE_VERSION
 "$APP/Contents/MacOS/craftdrop" install >/dev/null 2>&1
 open "$APP"
 "#;
@@ -360,6 +364,7 @@ open "$APP"
             .arg(mnt)
             .arg(&app)
             .arg(crate::logger::log_file_path())
+            .arg(&prepared.installer)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -380,7 +385,7 @@ open "$APP"
         let app_exe = PathBuf::from(local).join("CraftDrop").join("craftdrop.exe");
         let bat = prepared.installer.with_file_name("craftdrop_update.cmd");
         let content = format!(
-            "@echo off\r\ntimeout /t 2 /nobreak >NUL\r\n\"{}\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS\r\nstart \"\" \"{}\"\r\n",
+            "@echo off\r\ntimeout /t 2 /nobreak >NUL\r\n\"{0}\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS\r\ndel /f /q \"{0}\" >NUL 2>&1\r\nstart \"\" \"{1}\"\r\n(goto) 2>NUL & del /f /q \"%~f0\"\r\n",
             prepared.installer.display(),
             app_exe.display()
         );
