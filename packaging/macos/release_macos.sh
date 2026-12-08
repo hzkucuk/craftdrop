@@ -84,8 +84,17 @@ MNT="$(mktemp -d)/dmg"
 hdiutil attach -nobrowse -readonly -mountpoint "$MNT" "$DMG" >/dev/null
 trap 'hdiutil detach "$MNT" -quiet >/dev/null 2>&1 || true' EXIT
 codesign --verify --deep --strict "$MNT/CraftDrop.app"
-codesign -dv --verbose=2 "$MNT/CraftDrop.app" 2>&1 | grep -q "TeamIdentifier=$TEAM_ID"
-"$MNT/CraftDrop.app/Contents/MacOS/craftdrop" --version | grep -q " $VERSION$"
+# Capture first: `cmd | grep -q` can fail under pipefail when grep exits early.
+SIGN_INFO="$(codesign -dv --verbose=2 "$MNT/CraftDrop.app" 2>&1)"
+if [[ "$SIGN_INFO" != *"TeamIdentifier=$TEAM_ID"* ]]; then
+  echo "Error: the app in the DMG is not signed by team $TEAM_ID." >&2
+  exit 1
+fi
+APP_VERSION="$("$MNT/CraftDrop.app/Contents/MacOS/craftdrop" --version)"
+if [[ "$APP_VERSION" != *" $VERSION" ]]; then
+  echo "Error: the app in the DMG reports '$APP_VERSION', expected $VERSION." >&2
+  exit 1
+fi
 hdiutil detach "$MNT" -quiet
 trap - EXIT
 spctl -a -t open --context context:primary-signature -v "$DMG"
