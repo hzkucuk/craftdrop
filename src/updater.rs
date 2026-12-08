@@ -385,8 +385,13 @@ open "$APP"
             .map_err(|_| "LOCALAPPDATA bulunamadı.".to_string())?;
         let app_exe = PathBuf::from(local).join("CraftDrop").join("craftdrop.exe");
         let bat = prepared.installer.with_file_name("craftdrop_update.cmd");
+        // - Wait with ping: `timeout` exits at once without console input, so the
+        //   installer used to start before this process had quit.
+        // - Stop every CraftDrop first: a tray instance hides on WM_CLOSE instead of
+        //   quitting, so /CLOSEAPPLICATIONS cannot close it, the locked exe is not
+        //   replaced and the silent install "succeeds" with the old version.
         let content = format!(
-            "@echo off\r\ntimeout /t 2 /nobreak >NUL\r\n\"{0}\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS\r\ndel /f /q \"{0}\" >NUL 2>&1\r\nstart \"\" \"{1}\"\r\n(goto) 2>NUL & del /f /q \"%~f0\"\r\n",
+            "@echo off\r\nping -n 3 127.0.0.1\r\ntaskkill /f /im craftdrop.exe\r\nping -n 2 127.0.0.1\r\n\"{0}\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS\r\ndel /f /q \"{0}\" >NUL 2>&1\r\nstart \"\" \"{1}\"\r\n(goto) 2>NUL & del /f /q \"%~f0\"\r\n",
             prepared.installer.display(),
             app_exe.display()
         );

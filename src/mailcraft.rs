@@ -650,14 +650,15 @@ pub fn schedule_temp_cleanup(tmp_dir: &Path) {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         // `timeout` cannot be used here: with no console input it fails at once
-        // ("Input redirection is not supported"), and with `&&` the folder was
-        // never removed. `ping` waits ~30 s without needing a console.
-        let cmd_str = format!(
-            "ping -n 31 127.0.0.1 & rmdir /s /q \"{}\"",
+        // ("Input redirection is not supported"). `ping` waits ~30 s without one.
+        // The command line goes in raw: `args` would escape the inner quotes as
+        // \" , which cmd does not understand, and rmdir would get a broken path.
+        let cmd_line = format!(
+            "/C ping -n 31 127.0.0.1 & rmdir /s /q \"{}\"",
             tmp_dir.to_string_lossy()
         );
         let _ = Command::new("cmd")
-            .args(["/C", &cmd_str])
+            .raw_arg(cmd_line)
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
