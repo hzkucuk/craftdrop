@@ -116,31 +116,54 @@ fn platform_asset_matches(name: &str) -> bool {
 }
 
 /// Returns `Ok(Some(info))` when a newer release with a matching asset exists.
+///
+/// Asks the GitHub API first (it also gives the release notes). The API allows
+/// 60 unauthenticated requests an hour per IP address, shared by every
+/// computer behind the same connection; when it refuses, the plain release
+/// pages, which have no such limit, give the same answer.
 pub fn check_latest() -> Result<Option<UpdateInfo>, String> {
-    let url = format!("https://api.github.com/repos/{}/releases/latest", GITHUB_REPO);
-    let ua = format!("User-Agent: CraftDrop/{}", current_version());
+    match check_latest_api() {
+        Ok(found) => Ok(found),
+        Err(api_err) => {
+            crate::logger::info(&format!("GitHub API kullanılamadı, sürüm sayfasına bakılıyor: {}", api_err));
+            check_latest_web().map_err(|web_err| format!("{} ({})", api_err, web_err))
+        }
+    }
+}
+
+fn user_agent() -> String {
+    format!("User-Agent: CraftDrop/{}", current_version())
+}
+
+fn curl_text(args: &[&str]) -> Result<String, String> {
     let out = hidden_command("curl")
-        .args([
-            "-fsSL",
-            "--max-time",
-            "20",
-            "-H",
-            "Accept: application/vnd.github+json",
-            "-H",
-            &ua,
-            &url,
-        ])
+        .args(args)
         .stdin(Stdio::null())
         .output()
         .map_err(|e| format!("curl çalıştırılamadı: {}", e))?;
-
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(format!("GitHub'a ulaşılamadı: {}", err));
     }
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
 
-    let rel: GhRelease = serde_json::from_slice(&out.stdout)
-        .map_err(|e| format!("GitHub yanıtı okunamadı: {}", e))?;
+fn check_latest_api() -> Result<Option<UpdateInfo>, String> {
+    let url = format!("https://api.github.com/repos/{}/releases/latest", GITHUB_REPO);
+    let ua = user_agent();
+    let body = curl_text(&[
+        "-fsSL",
+        "--max-time",
+        "20",
+        "-H",
+        "Accept: application/vnd.github+json",
+        "-H",
+        &ua,
+        &url,
+    ])?;
+
+    let rel: GhRelease =
+        serde_json::from_str(&body).map_err(|e| format!("GitHub yanıtı okunamadı: {}", e))?;
 
     if rel.draft || rel.prerelease || !is_newer(&rel.tag_name, &current_version()) {
         return Ok(None);
@@ -150,12 +173,7 @@ pub fn check_latest() -> Result<Option<UpdateInfo>, String> {
         .assets
         .iter()
         .find(|a| platform_asset_matches(&a.name))
-        .ok_or_else(|| {
-            format!(
-                "{} yayınlanmış ancak bu platform için kurulum dosyası henüz yüklenmemiş.",
-                rel.tag_name
-            )
-        })?;
+        .ok_or_else(|| missing_asset(&rel.tag_name))?;
 
     Ok(Some(UpdateInfo {
         version: rel.tag_name.trim_start_matches(['v', 'V']).to_string(),
@@ -166,6 +184,69 @@ pub fn check_latest() -> Result<Option<UpdateInfo>, String> {
         asset_url: asset.browser_download_url.clone(),
         asset_size: asset.size,
     }))
+}
+
+fn missing_asset(tag: &str) -> String {
+    format!(
+        "{} yayınlanmış ancak bu platform için kurulum dosyası henüz yüklenmemiş.",
+        tag
+    )
+}
+
+/// The latest release from github.com itself: `releases/latest` redirects to
+/// the newest release's tag, and `expanded_assets/<tag>` lists its files.
+fn check_latest_web() -> Result<Option<UpdateInfo>, String> {
+    let ua = user_agent();
+    let latest = format!("https://github.com/{}/releases/latest", GITHUB_REPO);
+    let headers = curl_text(&["-sSI", "--max-time", "20", "-H", &ua, &latest])?;
+    let tag = tag_from_redirect(&headers)
+        .ok_or_else(|| "En son sürüm sayfası okunamadı.".to_string())?;
+    if !is_newer(&tag, &current_version()) {
+        return Ok(None);
+    }
+
+    let list = format!("https://github.com/{}/releases/expanded_assets/{}", GITHUB_REPO, tag);
+    let html = curl_text(&["-fsSL", "--max-time", "20", "-H", &ua, &list])?;
+    let name = asset_names(&html, &tag)
+        .into_iter()
+        .find(|n| platform_asset_matches(n))
+        .ok_or_else(|| missing_asset(&tag))?;
+
+    Ok(Some(UpdateInfo {
+        version: tag.trim_start_matches(['v', 'V']).to_string(),
+        html_url: format!("https://github.com/{}/releases/tag/{}", GITHUB_REPO, tag),
+        notes: String::new(),
+        asset_url: format!("https://github.com/{}/releases/download/{}/{}", GITHUB_REPO, tag, name),
+        asset_name: name,
+        // Unknown here; curl -f still fails on an incomplete download.
+        asset_size: 0,
+        tag,
+    }))
+}
+
+/// The tag in `location: https://github.com/<repo>/releases/tag/<tag>`.
+fn tag_from_redirect(headers: &str) -> Option<String> {
+    headers.lines().find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        if !key.trim().eq_ignore_ascii_case("location") {
+            return None;
+        }
+        let tag = value.trim().rsplit_once("/releases/tag/")?.1.trim();
+        (!tag.is_empty() && parse_version(tag).is_some()).then(|| tag.to_string())
+    })
+}
+
+/// File names linked as `/<repo>/releases/download/<tag>/<name>` in the page.
+fn asset_names(html: &str, tag: &str) -> Vec<String> {
+    let prefix = format!("/{}/releases/download/{}/", GITHUB_REPO, tag);
+    let mut names = Vec::new();
+    for part in html.split(&prefix).skip(1) {
+        let name: String = part.chars().take_while(|c| !matches!(c, '"' | '\'' | '<' | '>' | ' ')).collect();
+        if !name.is_empty() && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
 }
 
 /// Downloads the release asset into a temp folder.
@@ -418,6 +499,24 @@ open "$APP"
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_tag_from_latest_redirect() {
+        let headers = "HTTP/2 302\r\nserver: github.com\r\nLocation: https://github.com/hzkucuk/craftdrop/releases/tag/v0.2.8\r\n\r\n";
+        assert_eq!(tag_from_redirect(headers).as_deref(), Some("v0.2.8"));
+        assert_eq!(tag_from_redirect("HTTP/2 404\r\n"), None);
+    }
+
+    #[test]
+    fn lists_release_asset_names() {
+        let html = r#"<a href="/hzkucuk/craftdrop/releases/download/v0.2.8/CraftDrop-0.2.8-macos-arm64.dmg" rel="nofollow">
+<a href="/hzkucuk/craftdrop/releases/download/v0.2.8/CraftDrop-Setup-0.2.8-x86_64.exe" rel="nofollow">
+<a href="/hzkucuk/craftdrop/archive/refs/tags/v0.2.8.zip">"#;
+        assert_eq!(
+            asset_names(html, "v0.2.8"),
+            vec!["CraftDrop-0.2.8-macos-arm64.dmg", "CraftDrop-Setup-0.2.8-x86_64.exe"]
+        );
+    }
 
     #[test]
     fn parses_and_compares_versions() {
