@@ -1,5 +1,9 @@
+use crate::drag_watch::{dispatch_to_external_client, DragWatcher, HoverTarget};
 use crate::eml::{build_eml_files, normalize_filename, BundleMode};
 use crate::logger;
+use crate::settings::Settings;
+use crate::updater::{self, PreparedUpdate, UpdateInfo};
+use std::sync::mpsc;
 use crate::mailcraft::{
     build_folder_choices, find_mailcraft_cli, load_recent_choices, notify_success,
     save_last_choice, schedule_temp_cleanup, FolderChoice, McpClient, Protocol,
@@ -7,25 +11,107 @@ use crate::mailcraft::{
 use eframe::egui;
 use std::collections::HashSet;
 use std::fs;
-use std::path::PathBuf;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon as TrayIconImage, TrayIcon, TrayIconBuilder};
 use uuid::Uuid;
+
+// Curated dark slate palette (Raycast / Linear inspired)
+const BG_CANVAS: egui::Color32 = egui::Color32::from_rgb(17, 19, 24);
+const BG_CARD: egui::Color32 = egui::Color32::from_rgb(24, 27, 34);
+const BG_ELEVATED: egui::Color32 = egui::Color32::from_rgb(31, 35, 44);
+const BORDER_SUBTLE: egui::Color32 = egui::Color32::from_rgb(44, 50, 62);
+const TEXT_PRIMARY: egui::Color32 = egui::Color32::from_rgb(238, 242, 248);
+const TEXT_SECONDARY: egui::Color32 = egui::Color32::from_rgb(156, 166, 184);
+const TEXT_MUTED: egui::Color32 = egui::Color32::from_rgb(108, 118, 136);
+const ACCENT_BLUE: egui::Color32 = egui::Color32::from_rgb(59, 130, 246);
+const ACCENT_BLUE_DARK: egui::Color32 = egui::Color32::from_rgb(37, 99, 235);
+const SUCCESS_GREEN: egui::Color32 = egui::Color32::from_rgb(34, 197, 94);
+const WARN_AMBER: egui::Color32 = egui::Color32::from_rgb(245, 158, 11);
+const ERROR_RED: egui::Color32 = egui::Color32::from_rgb(239, 68, 68);
+
+fn apply_pro_theme(ctx: &egui::Context) {
+    let mut style = (*ctx.style()).clone();
+    for (_text_style, font_id) in style.text_styles.iter_mut() {
+        font_id.family = egui::FontFamily::Monospace;
+    }
+    style.text_styles.insert(
+        egui::TextStyle::Heading,
+        egui::FontId::monospace(16.0),
+    );
+    style.text_styles.insert(
+        egui::TextStyle::Body,
+        egui::FontId::monospace(12.5),
+    );
+    style.text_styles.insert(
+        egui::TextStyle::Button,
+        egui::FontId::monospace(12.0),
+    );
+    style.text_styles.insert(
+        egui::TextStyle::Small,
+        egui::FontId::monospace(11.0),
+    );
+
+    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+    style.spacing.button_padding = egui::vec2(10.0, 5.0);
+
+    let mut visuals = egui::Visuals::dark();
+    visuals.panel_fill = BG_CANVAS;
+    visuals.window_fill = BG_CANVAS;
+    visuals.extreme_bg_color = egui::Color32::from_rgb(14, 16, 20);
+    visuals.faint_bg_color = BG_CARD;
+    visuals.selection.bg_fill = egui::Color32::from_rgba_unmultiplied(37, 99, 235, 110);
+    visuals.selection.stroke = egui::Stroke::new(1.0_f32, ACCENT_BLUE);
+
+    visuals.widgets.noninteractive.bg_fill = BG_CARD;
+    visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, BORDER_SUBTLE);
+    visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, TEXT_PRIMARY);
+    visuals.widgets.noninteractive.rounding = egui::Rounding::same(6.0);
+
+    visuals.widgets.inactive.bg_fill = BG_ELEVATED;
+    visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, BORDER_SUBTLE);
+    visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, TEXT_PRIMARY);
+    visuals.widgets.inactive.rounding = egui::Rounding::same(6.0);
+
+    visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(42, 48, 60);
+    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(75, 85, 105));
+    visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, egui::Color32::WHITE);
+    visuals.widgets.hovered.rounding = egui::Rounding::same(6.0);
+
+    visuals.widgets.active.bg_fill = egui::Color32::from_rgb(51, 58, 72);
+    visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, ACCENT_BLUE);
+    visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, egui::Color32::WHITE);
+    visuals.widgets.active.rounding = egui::Rounding::same(6.0);
+
+    style.visuals = visuals;
+    ctx.set_style(style);
+}
+
+fn card_frame() -> egui::Frame {
+    egui::Frame::none()
+        .fill(BG_CARD)
+        .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
+        .rounding(egui::Rounding::same(8.0))
+        .inner_margin(egui::Margin::symmetric(12.0, 10.0))
+}
 
 pub fn run_gui(files: Vec<PathBuf>) -> Result<(), String> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("CraftDrop — MailCraft Klasörüne Aktar")
-            .with_inner_size([560.0, 560.0])
-            .with_min_inner_size([440.0, 420.0]),
+            .with_inner_size([640.0, 620.0])
+            .with_min_inner_size([500.0, 460.0]),
         ..Default::default()
     };
 
     eframe::run_native(
         "CraftDrop",
         options,
-        Box::new(move |_cc| Ok(Box::new(CraftDropApp::new(files)))),
+        Box::new(move |cc| {
+            apply_pro_theme(&cc.egui_ctx);
+            Ok(Box::new(CraftDropApp::new(files)))
+        }),
     )
     .map_err(|e| format!("Arayüz başlatılamadı: {}", e))
 }
@@ -46,7 +132,10 @@ struct AccountTree {
     roots: Vec<FolderTreeNode>,
 }
 
-fn build_account_trees(choices: &[FolderChoice], allowed: Option<&HashSet<usize>>) -> Vec<AccountTree> {
+fn build_account_trees(
+    choices: &[FolderChoice],
+    allowed: Option<&HashSet<usize>>,
+) -> Vec<AccountTree> {
     let mut accounts: Vec<AccountTree> = Vec::new();
 
     for (idx, c) in choices.iter().enumerate() {
@@ -122,7 +211,14 @@ fn insert_tree_path(
         nodes[pos].choice_idx = Some(choice_idx);
         nodes[pos].total = total;
     } else {
-        insert_tree_path(&mut nodes[pos].children, account_id, &node_id, rest, choice_idx, total);
+        insert_tree_path(
+            &mut nodes[pos].children,
+            account_id,
+            &node_id,
+            rest,
+            choice_idx,
+            total,
+        );
     }
 }
 
@@ -184,6 +280,12 @@ impl CraftDropApp {
         }
     }
 
+    fn expand_all_accounts(&mut self) {
+        for i in 0..self.choices.len() {
+            self.expand_ancestors_for(i);
+        }
+    }
+
     fn load_folders(&mut self) {
         self.error_message = None;
         self.choices.clear();
@@ -214,7 +316,6 @@ impl CraftDropApp {
                     return;
                 }
 
-                // Resolve recent folder choices and pre-select the most recent one
                 self.recent_indices.clear();
                 for rec in load_recent_choices() {
                     if let Some(pos) = self.choices.iter().position(|c| {
@@ -338,23 +439,44 @@ fn protocol_color(proto: Protocol) -> egui::Color32 {
     }
 }
 
+fn ext_badge_color(ext: &str) -> egui::Color32 {
+    match ext {
+        "PDF" => egui::Color32::from_rgb(220, 38, 38),
+        "XLS" | "XLSX" | "CSV" | "AAB" => egui::Color32::from_rgb(22, 163, 74),
+        "DOC" | "DOCX" | "RTF" => egui::Color32::from_rgb(37, 99, 235),
+        "PNG" | "JPG" | "JPEG" | "WEBP" => egui::Color32::from_rgb(147, 51, 234),
+        "ZIP" | "RAR" | "7Z" | "DMG" => egui::Color32::from_rgb(202, 138, 4),
+        _ => egui::Color32::from_rgb(71, 85, 105),
+    }
+}
+
+fn format_bytes(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes >= 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{} B", bytes)
+    }
+}
+
 fn format_total_size(files: &[PathBuf]) -> String {
     let total: u64 = files
         .iter()
         .filter_map(|p| fs::metadata(p).ok().map(|m| m.len()))
         .sum();
-    if total >= 1024 * 1024 {
-        format!("{:.1} MB", total as f64 / (1024.0 * 1024.0))
-    } else if total >= 1024 {
-        format!("{:.1} KB", total as f64 / 1024.0)
-    } else {
-        format!("{} B", total)
-    }
+    format_bytes(total)
+}
+
+fn file_ext_upper(path: &Path) -> String {
+    path.extension()
+        .map(|s| s.to_string_lossy().to_uppercase())
+        .filter(|s| !s.is_empty() && s.len() <= 5)
+        .unwrap_or_else(|| "FILE".to_string())
 }
 
 impl eframe::App for CraftDropApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Support dragging additional files directly into the CraftDrop window
         let dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw
                 .dropped_files
@@ -380,40 +502,74 @@ impl eframe::App for CraftDropApp {
 
         let enter_pressed = ctx.input(|i| i.key_pressed(egui::Key::Enter));
 
+        // Bottom Action Footer with Target Breadcrumb
         egui::TopBottomPanel::bottom("bottom_bar")
-            .frame(egui::Frame::default().inner_margin(egui::Margin::symmetric(12.0, 10.0)))
+            .frame(
+                egui::Frame::none()
+                    .fill(BG_CARD)
+                    .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .inner_margin(egui::Margin::symmetric(14.0, 10.0)),
+            )
             .show(ctx, |ui| {
                 if let Some(idx) = self.selected_idx {
                     if let Some(target) = self.choices.get(idx) {
-                        ui.horizontal_wrapped(|ui| {
+                        ui.horizontal(|ui| {
+                            let badge = egui::RichText::new(format!(" {} ", target.protocol.badge()))
+                                .size(10.5)
+                                .strong()
+                                .color(egui::Color32::WHITE)
+                                .background_color(protocol_color(target.protocol));
+                            ui.label(badge);
                             ui.label(
                                 egui::RichText::new(format!(
-                                    "[{}] {}",
-                                    target.protocol.badge(),
-                                    target.protocol.behavior_note()
+                                    "{} › {}",
+                                    target.account_label,
+                                    target.display_path()
                                 ))
-                                .small()
-                                .color(egui::Color32::GRAY),
+                                .size(11.5)
+                                .color(TEXT_PRIMARY),
                             );
                         });
-                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new(target.protocol.behavior_note())
+                                .size(10.5)
+                                .color(TEXT_MUTED),
+                        );
+                        ui.add_space(6.0);
                     }
                 }
 
                 ui.horizontal(|ui| {
-                    if ui.button("İptal (Esc)").clicked() {
+                    if ui
+                        .add(egui::Button::new("İptal (Esc)").min_size(egui::vec2(96.0, 30.0)))
+                        .clicked()
+                    {
                         if self.embedded_in_tray {
                             self.finished = true;
                         } else {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
                     }
+
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let can_send = !self.files.is_empty() && self.selected_idx.is_some();
-                        let btn = egui::Button::new(
-                            egui::RichText::new("Klasöre Aktar (Enter)").strong(),
-                        );
-                        if ui.add_enabled(can_send, btn).clicked()
+                        let primary_btn = egui::Button::new(
+                            egui::RichText::new("Klasöre Aktar  ↵")
+                                .strong()
+                                .color(egui::Color32::WHITE),
+                        )
+                        .fill(if can_send {
+                            ACCENT_BLUE_DARK
+                        } else {
+                            BG_ELEVATED
+                        })
+                        .stroke(egui::Stroke::new(
+                            1.0_f32,
+                            if can_send { ACCENT_BLUE } else { BORDER_SUBTLE },
+                        ))
+                        .min_size(egui::vec2(160.0, 30.0));
+
+                        if ui.add_enabled(can_send, primary_btn).clicked()
                             || (enter_pressed && can_send)
                         {
                             self.transfer_selected(ctx);
@@ -422,231 +578,496 @@ impl eframe::App for CraftDropApp {
                 });
             });
 
-        egui::CentralPanel::default().show(ctx, |ui| {
-            // Selected files summary
-            ui.horizontal(|ui| {
-                ui.heading(format!(
-                    "Seçilen Dosyalar ({} • {})",
-                    self.files.len(),
-                    format_total_size(&self.files)
-                ));
-            });
-
-            egui::ScrollArea::vertical()
-                .id_salt("files_scroll")
-                .max_height(88.0)
-                .show(ui, |ui| {
-                    let mut remove_idx = None;
-                    for (i, path) in self.files.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            ui.label(format!("• {}", normalize_filename(path)));
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui.small_button("×").on_hover_text("Listeden çıkar").clicked() {
-                                        remove_idx = Some(i);
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::none()
+                    .fill(BG_CANVAS)
+                    .inner_margin(egui::Margin::symmetric(14.0, 12.0)),
+            )
+            .show(ctx, |ui| {
+                // 1. Selected Files Card
+                card_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("SEÇİLEN DOSYALAR")
+                                .size(11.0)
+                                .strong()
+                                .color(TEXT_SECONDARY),
+                        );
+                        ui.label(
+                            egui::RichText::new(format!(
+                                " {} dosya • {} ",
+                                self.files.len(),
+                                format_total_size(&self.files)
+                            ))
+                            .size(10.5)
+                            .color(TEXT_PRIMARY)
+                            .background_color(BG_ELEVATED),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(egui::Button::new("+ Ekle").small())
+                                .on_hover_text("Başka dosyalar ekle")
+                                .clicked()
+                            {
+                                if let Some(more) = rfd::FileDialog::new().pick_files() {
+                                    for p in more {
+                                        if p.is_file() && !self.files.contains(&p) {
+                                            self.files.push(p);
+                                        }
                                     }
-                                },
+                                }
+                            }
+                        });
+                    });
+
+                    ui.add_space(4.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("files_scroll")
+                        .max_height(84.0)
+                        .show(ui, |ui| {
+                            let mut remove_idx = None;
+                            for (i, path) in self.files.iter().enumerate() {
+                                let ext = file_ext_upper(path);
+                                let size_str = fs::metadata(path)
+                                    .map(|m| format_bytes(m.len()))
+                                    .unwrap_or_default();
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(format!(" {} ", ext))
+                                            .size(10.0)
+                                            .strong()
+                                            .color(egui::Color32::WHITE)
+                                            .background_color(ext_badge_color(&ext)),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(normalize_filename(path))
+                                            .size(12.0)
+                                            .color(TEXT_PRIMARY),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui
+                                                .small_button("×")
+                                                .on_hover_text("Listeden çıkar")
+                                                .clicked()
+                                            {
+                                                remove_idx = Some(i);
+                                            }
+                                            ui.label(
+                                                egui::RichText::new(size_str)
+                                                    .size(10.5)
+                                                    .color(TEXT_MUTED),
+                                            );
+                                        },
+                                    );
+                                });
+                            }
+                            if let Some(i) = remove_idx {
+                                self.files.remove(i);
+                            }
+                        });
+
+                    if self.files.len() > 1 {
+                        ui.add_space(4.0);
+                        ui.separator();
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new("Mod:").size(11.5).color(TEXT_SECONDARY),
+                            );
+                            ui.selectable_value(
+                                &mut self.mode,
+                                BundleMode::Separate,
+                                format!("Ayrı kayıtlar ({} öğe)", self.files.len()),
+                            );
+                            ui.selectable_value(
+                                &mut self.mode,
+                                BundleMode::Combined,
+                                "Tek kayıt (hepsi ekli)",
                             );
                         });
-                    }
-                    if let Some(i) = remove_idx {
-                        self.files.remove(i);
+                        if self.mode == BundleMode::Combined {
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new("Başlık:")
+                                        .size(11.5)
+                                        .color(TEXT_SECONDARY),
+                                );
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.combined_subject)
+                                        .desired_width(f32::INFINITY),
+                                );
+                            });
+                        }
                     }
                 });
 
-            // Multi-file mode options
-            if self.files.len() > 1 {
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.label("Aktarım şekli:");
-                    ui.radio_value(
-                        &mut self.mode,
-                        BundleMode::Separate,
-                        format!("Ayrı kayıtlar ({} öğe)", self.files.len()),
-                    );
-                    ui.radio_value(
-                        &mut self.mode,
-                        BundleMode::Combined,
-                        "Tek kayıt (hepsi ekli)",
-                    );
-                });
-                if self.mode == BundleMode::Combined {
-                    ui.horizontal(|ui| {
-                        ui.label("Kayıt başlığı:");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.combined_subject)
-                                .desired_width(f32::INFINITY),
-                        );
-                    });
+                ui.add_space(8.0);
+
+                if let Some(err) = self.error_message.clone() {
+                    egui::Frame::none()
+                        .fill(egui::Color32::from_rgba_unmultiplied(220, 38, 38, 28))
+                        .stroke(egui::Stroke::new(1.0_f32, ERROR_RED))
+                        .rounding(egui::Rounding::same(6.0))
+                        .inner_margin(egui::Margin::symmetric(10.0, 8.0))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(egui::RichText::new(err).size(11.5).color(ERROR_RED));
+                            ui.add_space(4.0);
+                            if ui.small_button("Tekrar Dene").clicked() {
+                                self.load_folders();
+                            }
+                        });
+                    ui.add_space(8.0);
                 }
-            }
 
-            ui.separator();
+                // 2. Spotlight-style Search Bar + Expand/Collapse controls
+                ui.horizontal(|ui| {
+                    let search_frame = egui::Frame::none()
+                        .fill(BG_CARD)
+                        .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
+                        .rounding(egui::Rounding::same(6.0))
+                        .inner_margin(egui::Margin::symmetric(8.0, 5.0));
 
-            if let Some(err) = self.error_message.clone() {
-                egui::Frame::group(ui.style())
-                    .fill(egui::Color32::from_rgba_unmultiplied(220, 38, 38, 28))
-                    .show(ui, |ui| {
-                        ui.label(egui::RichText::new(err).color(egui::Color32::from_rgb(239, 68, 68)));
-                        ui.add_space(6.0);
-                        if ui.button("Tekrar Dene").clicked() {
-                            self.load_folders();
+                    search_frame.show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let (icon_rect, _) = ui.allocate_exact_size(
+                                egui::vec2(16.0, 16.0),
+                                egui::Sense::hover(),
+                            );
+                            draw_search_icon(ui.painter(), icon_rect.center(), TEXT_MUTED);
+
+                            let edit = egui::TextEdit::singleline(&mut self.search)
+                                .frame(false)
+                                .hint_text("Klasör, hesap veya POP/IMAP ara...")
+                                .desired_width((ui.available_width() - 155.0).max(160.0));
+                            let resp = ui.add(edit);
+                            if self.focus_search_once {
+                                resp.request_focus();
+                                self.focus_search_once = false;
+                            }
+                            if !self.search.is_empty() && ui.small_button("×").clicked() {
+                                self.search.clear();
+                            }
+                        });
+                    });
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .small_button("Kapat")
+                            .on_hover_text("Tüm dalları kapat")
+                            .clicked()
+                        {
+                            self.expanded_nodes.clear();
+                        }
+                        if ui
+                            .small_button("Aç")
+                            .on_hover_text("Tüm dalları aç")
+                            .clicked()
+                        {
+                            self.expand_all_accounts();
                         }
                     });
-                ui.add_space(6.0);
-            }
+                });
 
-            // Folder search bar
-            ui.horizontal(|ui| {
-                ui.label("Hedef Klasör:");
-                let resp = ui.add(
-                    egui::TextEdit::singleline(&mut self.search)
-                        .hint_text("Klasör, hesap veya POP/IMAP ara...")
-                        .desired_width(f32::INFINITY),
-                );
-                if self.focus_search_once {
-                    resp.request_focus();
-                    self.focus_search_once = false;
-                }
-            });
+                ui.add_space(8.0);
 
-            ui.add_space(6.0);
+                // 3. Account & Folder Tree View Card
+                let query = self.search.trim().to_lowercase();
+                let searching = !query.is_empty();
+                let filtered_indices: Vec<usize> = self
+                    .choices
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| {
+                        if !searching {
+                            return true;
+                        }
+                        c.account_label.to_lowercase().contains(&query)
+                            || c.display_path().to_lowercase().contains(&query)
+                            || c.folder_name.to_lowercase().contains(&query)
+                            || c.protocol.badge().to_lowercase().contains(&query)
+                    })
+                    .map(|(i, _)| i)
+                    .collect();
 
-            // Account & Folder Tree View
-            let query = self.search.trim().to_lowercase();
-            let searching = !query.is_empty();
-            let filtered_indices: Vec<usize> = self
-                .choices
-                .iter()
-                .enumerate()
-                .filter(|(_, c)| {
-                    if !searching {
-                        return true;
+                if let Some(sel) = self.selected_idx {
+                    if !filtered_indices.contains(&sel) {
+                        self.selected_idx = filtered_indices.first().copied();
                     }
-                    c.account_label.to_lowercase().contains(&query)
-                        || c.display_path().to_lowercase().contains(&query)
-                        || c.folder_name.to_lowercase().contains(&query)
-                        || c.protocol.badge().to_lowercase().contains(&query)
-                })
-                .map(|(i, _)| i)
-                .collect();
-
-            if let Some(sel) = self.selected_idx {
-                if !filtered_indices.contains(&sel) {
+                } else {
                     self.selected_idx = filtered_indices.first().copied();
                 }
-            } else {
-                self.selected_idx = filtered_indices.first().copied();
-            }
 
-            let allowed_set: Option<HashSet<usize>> = if searching {
-                Some(filtered_indices.iter().copied().collect())
-            } else {
-                None
-            };
-            let trees = build_account_trees(&self.choices, allowed_set.as_ref());
+                let allowed_set: Option<HashSet<usize>> = if searching {
+                    Some(filtered_indices.iter().copied().collect())
+                } else {
+                    None
+                };
+                let trees = build_account_trees(&self.choices, allowed_set.as_ref());
 
-            let mut double_clicked_idx: Option<usize> = None;
+                let mut double_clicked_idx: Option<usize> = None;
 
-            egui::ScrollArea::vertical()
-                .id_salt("folders_scroll")
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    // Recently used paths (quick access)
-                    if !searching && !self.recent_indices.is_empty() {
-                        ui.label(
-                            egui::RichText::new("Son Kullanılan Klasörler")
-                                .small()
-                                .strong()
-                                .color(egui::Color32::GRAY),
-                        );
-                        let recents = self.recent_indices.clone();
-                        for idx in recents {
-                            if let Some(c) = self.choices.get(idx) {
-                                let is_selected = self.selected_idx == Some(idx);
-                                let resp = ui.horizontal(|ui| {
-                                    let badge = egui::RichText::new(format!(" {} ", c.protocol.badge()))
-                                        .small()
-                                        .strong()
-                                        .color(egui::Color32::WHITE)
-                                        .background_color(protocol_color(c.protocol));
-                                    ui.label(badge);
-                                    ui.selectable_label(
-                                        is_selected,
-                                        format!("{}  ›  {}", c.account_label, c.display_path()),
-                                    )
+                card_frame()
+                    .inner_margin(egui::Margin::symmetric(8.0, 8.0))
+                    .show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("folders_scroll")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+
+                                // Recently used paths
+                                if !searching && !self.recent_indices.is_empty() {
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(4.0);
+                                        ui.label(
+                                            egui::RichText::new("SON KULLANILANLAR")
+                                                .size(10.0)
+                                                .strong()
+                                                .color(TEXT_MUTED),
+                                        );
+                                    });
+                                    ui.add_space(2.0);
+
+                                    let recents = self.recent_indices.clone();
+                                    for idx in recents {
+                                        if let Some(c) = self.choices.get(idx) {
+                                            let is_selected = self.selected_idx == Some(idx);
+                                            let (rect, resp) = ui.allocate_exact_size(
+                                                egui::vec2(ui.available_width(), 27.0),
+                                                egui::Sense::click(),
+                                            );
+                                            let painter = ui.painter();
+                                            draw_row_bg(painter, rect, is_selected, resp.hovered());
+
+                                            let mut x = rect.min.x + 10.0;
+                                            let cy = rect.center().y;
+                                            x = draw_protocol_pill(painter, x, cy, c.protocol) + 8.0;
+                                            let text = format!(
+                                                "{} › {}",
+                                                c.account_label,
+                                                c.display_path()
+                                            );
+                                            painter.text(
+                                                egui::pos2(x, cy),
+                                                egui::Align2::LEFT_CENTER,
+                                                text,
+                                                egui::FontId::monospace(12.0),
+                                                if is_selected {
+                                                    egui::Color32::WHITE
+                                                } else {
+                                                    TEXT_PRIMARY
+                                                },
+                                            );
+
+                                            if resp.clicked() {
+                                                self.selected_idx = Some(idx);
+                                                self.expand_ancestors_for(idx);
+                                            }
+                                            if resp.double_clicked() {
+                                                double_clicked_idx = Some(idx);
+                                            }
+                                        }
+                                    }
+                                    ui.add_space(6.0);
+                                    ui.separator();
+                                    ui.add_space(6.0);
+                                }
+
+                                ui.horizontal(|ui| {
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        egui::RichText::new("HESAPLAR VE KLASÖRLER")
+                                            .size(10.0)
+                                            .strong()
+                                            .color(TEXT_MUTED),
+                                    );
                                 });
-                                if resp.inner.clicked() {
-                                    self.selected_idx = Some(idx);
-                                    self.expand_ancestors_for(idx);
+                                ui.add_space(2.0);
+
+                                for acc in &trees {
+                                    let acc_key = format!("acc::{}", acc.account_id);
+                                    let is_open =
+                                        searching || self.expanded_nodes.contains(&acc_key);
+
+                                    let (rect, resp) = ui.allocate_exact_size(
+                                        egui::vec2(ui.available_width(), 29.0),
+                                        egui::Sense::click(),
+                                    );
+                                    let painter = ui.painter();
+                                    let bg = if resp.hovered() {
+                                        egui::Color32::from_rgb(38, 43, 54)
+                                    } else {
+                                        BG_ELEVATED
+                                    };
+                                    painter.rect_filled(rect, 5.0, bg);
+
+                                    let cy = rect.center().y;
+                                    draw_chevron(
+                                        painter,
+                                        egui::pos2(rect.min.x + 12.0, cy),
+                                        is_open,
+                                        TEXT_SECONDARY,
+                                    );
+                                    let mut x = rect.min.x + 24.0;
+                                    x = draw_protocol_pill(painter, x, cy, acc.protocol) + 8.0;
+
+                                    painter.text(
+                                        egui::pos2(x, cy),
+                                        egui::Align2::LEFT_CENTER,
+                                        &acc.account_label,
+                                        egui::FontId::monospace(12.5),
+                                        egui::Color32::WHITE,
+                                    );
+
+                                    painter.text(
+                                        egui::pos2(rect.max.x - 10.0, cy),
+                                        egui::Align2::RIGHT_CENTER,
+                                        format!("{} klasör", acc.folder_count),
+                                        egui::FontId::monospace(10.5),
+                                        TEXT_MUTED,
+                                    );
+
+                                    if resp.clicked() {
+                                        if is_open {
+                                            self.expanded_nodes.remove(&acc_key);
+                                        } else {
+                                            self.expanded_nodes.insert(acc_key.clone());
+                                        }
+                                    }
+
+                                    if is_open {
+                                        for root in &acc.roots {
+                                            self.render_folder_node(
+                                                ui,
+                                                root,
+                                                1,
+                                                searching,
+                                                &mut double_clicked_idx,
+                                            );
+                                        }
+                                    }
+                                    ui.add_space(4.0);
                                 }
-                                if resp.inner.double_clicked() {
-                                    double_clicked_idx = Some(idx);
-                                }
-                            }
-                        }
-                        ui.separator();
-                    }
+                            });
+                    });
 
-                    for acc in &trees {
-                        let acc_key = format!("acc::{}", acc.account_id);
-                        let is_open = searching || self.expanded_nodes.contains(&acc_key);
-
-                        ui.horizontal(|ui| {
-                            let arrow = if is_open { "▾" } else { "▸" };
-                            if ui.small_button(arrow).clicked() {
-                                if is_open {
-                                    self.expanded_nodes.remove(&acc_key);
-                                } else {
-                                    self.expanded_nodes.insert(acc_key.clone());
-                                }
-                            }
-                            let badge = egui::RichText::new(format!(" {} ", acc.protocol.badge()))
-                                .small()
-                                .strong()
-                                .color(egui::Color32::WHITE)
-                                .background_color(protocol_color(acc.protocol));
-                            ui.label(badge);
-
-                            let header_resp = ui.selectable_label(
-                                false,
-                                egui::RichText::new(format!(
-                                    "{}  ({} klasör)",
-                                    acc.account_label, acc.folder_count
-                                ))
-                                .strong(),
-                            );
-                            if header_resp.clicked() {
-                                if is_open {
-                                    self.expanded_nodes.remove(&acc_key);
-                                } else {
-                                    self.expanded_nodes.insert(acc_key.clone());
-                                }
-                            }
-                        });
-
-                        if is_open {
-                            for root in &acc.roots {
-                                self.render_folder_node(
-                                    ui,
-                                    root,
-                                    1,
-                                    searching,
-                                    &mut double_clicked_idx,
-                                );
-                            }
-                        }
-                        ui.add_space(4.0);
-                    }
-                });
-
-            if let Some(idx) = double_clicked_idx {
-                self.selected_idx = Some(idx);
-                self.transfer_selected(ctx);
-            }
-        });
+                if let Some(idx) = double_clicked_idx {
+                    self.selected_idx = Some(idx);
+                    self.transfer_selected(ctx);
+                }
+            });
     }
+}
+
+fn draw_row_bg(painter: &egui::Painter, rect: egui::Rect, selected: bool, hovered: bool) {
+    if selected {
+        painter.rect_filled(
+            rect,
+            5.0,
+            egui::Color32::from_rgba_unmultiplied(37, 99, 235, 80),
+        );
+        painter.rect_stroke(rect, 5.0, egui::Stroke::new(1.0_f32, ACCENT_BLUE));
+        // Crisp left accent bar
+        let bar = egui::Rect::from_min_size(
+            egui::pos2(rect.min.x + 1.0, rect.min.y + 4.0),
+            egui::vec2(3.0, rect.height() - 8.0),
+        );
+        painter.rect_filled(bar, 1.5, ACCENT_BLUE);
+    } else if hovered {
+        painter.rect_filled(
+            rect,
+            5.0,
+            egui::Color32::from_rgba_unmultiplied(255, 255, 255, 13),
+        );
+    }
+}
+
+fn draw_search_icon(painter: &egui::Painter, center: egui::Pos2, color: egui::Color32) {
+    let c = egui::pos2(center.x - 1.5, center.y - 1.5);
+    painter.circle_stroke(c, 4.5, egui::Stroke::new(1.5_f32, color));
+    painter.line_segment(
+        [
+            egui::pos2(c.x + 3.2, c.y + 3.2),
+            egui::pos2(center.x + 5.5, center.y + 5.5),
+        ],
+        egui::Stroke::new(1.6_f32, color),
+    );
+}
+
+fn draw_chevron(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    expanded: bool,
+    color: egui::Color32,
+) {
+    let stroke = egui::Stroke::new(1.7_f32, color);
+    if expanded {
+        let p1 = egui::pos2(center.x - 4.0, center.y - 2.0);
+        let p2 = egui::pos2(center.x, center.y + 2.5);
+        let p3 = egui::pos2(center.x + 4.0, center.y - 2.0);
+        painter.line_segment([p1, p2], stroke);
+        painter.line_segment([p2, p3], stroke);
+    } else {
+        let p1 = egui::pos2(center.x - 2.0, center.y - 4.0);
+        let p2 = egui::pos2(center.x + 2.5, center.y);
+        let p3 = egui::pos2(center.x - 2.0, center.y + 4.0);
+        painter.line_segment([p1, p2], stroke);
+        painter.line_segment([p2, p3], stroke);
+    }
+}
+
+fn draw_folder_icon(
+    painter: &egui::Painter,
+    left_x: f32,
+    center_y: f32,
+    open: bool,
+    selected: bool,
+) {
+    let color = if selected {
+        egui::Color32::from_rgb(251, 191, 36)
+    } else if open {
+        WARN_AMBER
+    } else {
+        egui::Color32::from_rgb(138, 152, 174)
+    };
+    let top = center_y - 5.5;
+    let tab = egui::Rect::from_min_size(egui::pos2(left_x, top), egui::vec2(6.0, 2.5));
+    painter.rect_filled(tab, 1.0, color);
+    let body = egui::Rect::from_min_size(egui::pos2(left_x, top + 2.0), egui::vec2(13.5, 9.0));
+    if open {
+        painter.rect_stroke(body, 1.8, egui::Stroke::new(1.4_f32, color));
+    } else {
+        painter.rect_filled(body, 1.8, color);
+    }
+}
+
+fn draw_protocol_pill(
+    painter: &egui::Painter,
+    left_x: f32,
+    center_y: f32,
+    proto: Protocol,
+) -> f32 {
+    let text = proto.badge();
+    let font = egui::FontId::monospace(10.0);
+    let galley = painter.layout_no_wrap(text.to_string(), font, egui::Color32::WHITE);
+    let pad_x = 6.0;
+    let w = galley.size().x + pad_x * 2.0;
+    let h = 17.0;
+    let pill =
+        egui::Rect::from_min_size(egui::pos2(left_x, center_y - h * 0.5), egui::vec2(w, h));
+    painter.rect_filled(pill, 4.0, protocol_color(proto));
+    painter.galley(
+        egui::pos2(left_x + pad_x, center_y - galley.size().y * 0.5),
+        galley,
+        egui::Color32::WHITE,
+    );
+    left_x + w
 }
 
 impl CraftDropApp {
@@ -662,45 +1083,106 @@ impl CraftDropApp {
         let is_open = searching || self.expanded_nodes.contains(&node.id);
         let is_selected = node.choice_idx.is_some() && self.selected_idx == node.choice_idx;
 
-        ui.horizontal(|ui| {
-            ui.add_space((depth as f32) * 16.0);
-            if has_children {
-                let arrow = if is_open { "▾" } else { "▸" };
-                if ui.small_button(arrow).clicked() {
-                    if is_open {
-                        self.expanded_nodes.remove(&node.id);
-                    } else {
-                        self.expanded_nodes.insert(node.id.clone());
-                    }
-                }
-            } else {
-                ui.add_space(20.0);
-            }
+        let indent_step = 18.0;
+        let (rect, resp) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), 26.0),
+            egui::Sense::click(),
+        );
+        let painter = ui.painter();
 
-            let label = if node.choice_idx.is_some() {
-                format!("{}  ({})", node.name, node.total)
-            } else {
-                node.name.clone()
-            };
+        draw_row_bg(painter, rect, is_selected, resp.hovered());
 
-            let resp = ui.selectable_label(is_selected, label);
-            if resp.clicked() {
-                if let Some(idx) = node.choice_idx {
-                    self.selected_idx = Some(idx);
-                } else if has_children {
-                    if is_open {
-                        self.expanded_nodes.remove(&node.id);
-                    } else {
-                        self.expanded_nodes.insert(node.id.clone());
-                    }
+        // Vertical tree indent guide lines
+        let guide_stroke = egui::Stroke::new(
+            1.0_f32,
+            egui::Color32::from_rgba_unmultiplied(148, 163, 184, 38),
+        );
+        for d in 1..=depth {
+            let gx = rect.min.x + (d as f32 - 0.5) * indent_step + 4.0;
+            painter.line_segment(
+                [egui::pos2(gx, rect.min.y), egui::pos2(gx, rect.max.y)],
+                guide_stroke,
+            );
+        }
+
+        let cy = rect.center().y;
+        let base_x = rect.min.x + (depth as f32) * indent_step + 6.0;
+        let chevron_rect = egui::Rect::from_center_size(
+            egui::pos2(base_x + 6.0, cy),
+            egui::vec2(18.0, 24.0),
+        );
+
+        if has_children {
+            draw_chevron(
+                painter,
+                chevron_rect.center(),
+                is_open,
+                if is_selected {
+                    egui::Color32::WHITE
+                } else {
+                    TEXT_SECONDARY
+                },
+            );
+        }
+
+        let icon_x = base_x + 18.0;
+        draw_folder_icon(painter, icon_x, cy, has_children && is_open, is_selected);
+
+        let text_x = icon_x + 19.0;
+        painter.text(
+            egui::pos2(text_x, cy),
+            egui::Align2::LEFT_CENTER,
+            &node.name,
+            egui::FontId::monospace(12.2),
+            if is_selected {
+                egui::Color32::WHITE
+            } else {
+                TEXT_PRIMARY
+            },
+        );
+
+        if node.choice_idx.is_some() {
+            painter.text(
+                egui::pos2(rect.max.x - 10.0, cy),
+                egui::Align2::RIGHT_CENTER,
+                format!("{}", node.total),
+                egui::FontId::monospace(10.8),
+                if is_selected {
+                    egui::Color32::from_rgb(219, 234, 254)
+                } else {
+                    TEXT_MUTED
+                },
+            );
+        }
+
+        if resp.clicked() {
+            let clicked_chevron = has_children
+                && resp
+                    .interact_pointer_pos()
+                    .map(|p| chevron_rect.contains(p))
+                    .unwrap_or(false);
+
+            if clicked_chevron {
+                if is_open {
+                    self.expanded_nodes.remove(&node.id);
+                } else {
+                    self.expanded_nodes.insert(node.id.clone());
+                }
+            } else if let Some(idx) = node.choice_idx {
+                self.selected_idx = Some(idx);
+            } else if has_children {
+                if is_open {
+                    self.expanded_nodes.remove(&node.id);
+                } else {
+                    self.expanded_nodes.insert(node.id.clone());
                 }
             }
-            if resp.double_clicked() {
-                if let Some(idx) = node.choice_idx {
-                    *double_clicked_idx = Some(idx);
-                }
+        }
+        if resp.double_clicked() {
+            if let Some(idx) = node.choice_idx {
+                *double_clicked_idx = Some(idx);
             }
-        });
+        }
 
         if has_children && is_open {
             for child in &node.children {
@@ -711,7 +1193,6 @@ impl CraftDropApp {
 }
 
 fn build_tray_icon_image() -> Result<TrayIconImage, String> {
-    // Crisp 22x22 monochrome envelope + drop-arrow icon (template-friendly on macOS & Windows)
     const SIZE: usize = 22;
     let mut rgba = vec![0u8; SIZE * SIZE * 4];
     let mut set_px = |x: usize, y: usize| {
@@ -724,7 +1205,6 @@ fn build_tray_icon_image() -> Result<TrayIconImage, String> {
         }
     };
 
-    // Envelope outline (x: 2..=19, y: 8..=19)
     for x in 2..=19 {
         set_px(x, 8);
         set_px(x, 9);
@@ -737,12 +1217,10 @@ fn build_tray_icon_image() -> Result<TrayIconImage, String> {
         set_px(18, y);
         set_px(19, y);
     }
-    // Envelope V-flap
     for step in 0..=7 {
         set_px(3 + step, 9 + step / 2 + 1);
         set_px(18 - step, 9 + step / 2 + 1);
     }
-    // Downward drop arrow entering envelope (top center)
     for y in 1..=10 {
         set_px(10, y);
         set_px(11, y);
@@ -758,9 +1236,11 @@ fn build_tray_icon_image() -> Result<TrayIconImage, String> {
 
 struct TrayState {
     _tray: TrayIcon,
+    item_update: MenuItem,
     id_pick: MenuId,
     id_settings: MenuId,
     id_logs: MenuId,
+    id_update: MenuId,
     id_quit: MenuId,
 }
 
@@ -776,17 +1256,20 @@ fn create_tray() -> Option<TrayState> {
     let item_pick = MenuItem::new("Dosya Seç ve Aktar...", true, None);
     let item_settings = MenuItem::new("Ayarlar ve Durum", true, None);
     let item_logs = MenuItem::new("Log Dosyasını Aç", true, None);
+    let item_update = MenuItem::new("Güncellemeleri Kontrol Et", true, None);
     let item_quit = MenuItem::new("Çıkış", true, None);
 
     let id_pick = item_pick.id().clone();
     let id_settings = item_settings.id().clone();
     let id_logs = item_logs.id().clone();
+    let id_update = item_update.id().clone();
     let id_quit = item_quit.id().clone();
 
     let menu = Menu::new();
     let _ = menu.append(&item_pick);
     let _ = menu.append(&item_settings);
     let _ = menu.append(&item_logs);
+    let _ = menu.append(&item_update);
     let _ = menu.append(&PredefinedMenuItem::separator());
     let _ = menu.append(&item_quit);
 
@@ -805,9 +1288,11 @@ fn create_tray() -> Option<TrayState> {
             logger::info("Menü çubuğu / sistem tepsisi ikonu oluşturuldu.");
             Some(TrayState {
                 _tray: tray,
+                item_update,
                 id_pick,
                 id_settings,
                 id_logs,
+                id_update,
                 id_quit,
             })
         }
@@ -822,8 +1307,8 @@ pub fn run_setup_gui(start_hidden: bool) -> Result<(), String> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("CraftDrop — Ayarlar ve Durum")
-            .with_inner_size([540.0, 500.0])
-            .with_min_inner_size([460.0, 420.0])
+            .with_inner_size([620.0, 700.0])
+            .with_min_inner_size([480.0, 440.0])
             .with_visible(!start_hidden),
         ..Default::default()
     };
@@ -831,7 +1316,8 @@ pub fn run_setup_gui(start_hidden: bool) -> Result<(), String> {
     eframe::run_native(
         "CraftDrop",
         options,
-        Box::new(move |_cc| {
+        Box::new(move |cc| {
+            apply_pro_theme(&cc.egui_ctx);
             let tray = create_tray();
             Ok(Box::new(SetupApp::new(tray)))
         }),
@@ -839,8 +1325,33 @@ pub fn run_setup_gui(start_hidden: bool) -> Result<(), String> {
     .map_err(|e| format!("Kurulum penceresi açılamadı: {}", e))
 }
 
+/// How often the background auto-update check runs while the app stays open.
+const AUTO_UPDATE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+
+#[derive(Debug, Clone)]
+enum UpdateState {
+    Idle,
+    Checking,
+    UpToDate,
+    Available(UpdateInfo),
+    Installing(UpdateInfo),
+    Failed(String),
+}
+
+enum UpdateMsg {
+    Checked {
+        manual: bool,
+        result: Result<Option<UpdateInfo>, String>,
+    },
+    Prepared(Result<PreparedUpdate, String>),
+}
+
 struct SetupApp {
     tray: Option<TrayState>,
+    drag_watcher: DragWatcher,
+    hover_shelf_enabled: bool,
+    shelf_target: Option<HoverTarget>,
+    shelf_mouse_up_at: Option<Instant>,
     installed: bool,
     autostart: bool,
     install_status: Option<Result<String, String>>,
@@ -848,12 +1359,25 @@ struct SetupApp {
     connection_status: Option<Result<String, String>>,
     active_drop: Option<CraftDropApp>,
     quitting: bool,
+    settings: Settings,
+    update_state: UpdateState,
+    update_rx: Option<mpsc::Receiver<UpdateMsg>>,
+    last_update_check: Option<Instant>,
 }
 
 impl SetupApp {
     fn new(tray: Option<TrayState>) -> Self {
+        let settings = crate::settings::load();
         let mut app = Self {
             tray,
+            drag_watcher: DragWatcher::new(),
+            hover_shelf_enabled: settings.hover_shelf_enabled,
+            settings,
+            update_state: UpdateState::Idle,
+            update_rx: None,
+            last_update_check: None,
+            shelf_target: None,
+            shelf_mouse_up_at: None,
             installed: crate::install::is_installed(),
             autostart: crate::install::is_autostart_enabled(),
             install_status: None,
@@ -864,6 +1388,25 @@ impl SetupApp {
         };
         app.test_connection();
         app
+    }
+
+    fn restore_normal_window(&mut self, ctx: &egui::Context, size: [f32; 2]) {
+        self.shelf_target = None;
+        self.shelf_mouse_up_at = None;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(size[0], size[1])));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+
+    fn hide_shelf(&mut self, ctx: &egui::Context) {
+        self.shelf_target = None;
+        self.shelf_mouse_up_at = None;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(620.0, 700.0)));
     }
 
     fn pick_files_and_drop(&mut self, ctx: &egui::Context) {
@@ -906,9 +1449,12 @@ impl SetupApp {
                             )
                         })
                         .collect();
-                    format!("MailCraft bağlantısı hazır:\n• {}", list.join("\n• "))
+                    format!("MailCraft bağlantısı hazır:\n{}", list.join("\n"))
                 };
-                logger::info(&format!("Bağlantı testi başarılı ({} hesap).", accounts.len()));
+                logger::info(&format!(
+                    "Bağlantı testi başarılı ({} hesap).",
+                    accounts.len()
+                ));
                 self.connection_status = Some(Ok(summary));
             }
             Err(e) => {
@@ -925,17 +1471,26 @@ impl SetupApp {
         let id_pick = tray.id_pick.clone();
         let id_settings = tray.id_settings.clone();
         let id_logs = tray.id_logs.clone();
+        let id_update = tray.id_update.clone();
         let id_quit = tray.id_quit.clone();
 
         while let Ok(event) = MenuEvent::receiver().try_recv() {
             if event.id == id_pick {
+                self.restore_normal_window(ctx, [640.0, 620.0]);
                 self.pick_files_and_drop(ctx);
             } else if event.id == id_settings {
                 self.active_drop = None;
                 self.installed = crate::install::is_installed();
                 self.autostart = crate::install::is_autostart_enabled();
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                self.restore_normal_window(ctx, [620.0, 700.0]);
+            } else if event.id == id_update {
+                self.active_drop = None;
+                self.restore_normal_window(ctx, [620.0, 700.0]);
+                if let UpdateState::Available(info) = self.update_state.clone() {
+                    self.start_update_install(info, ctx);
+                } else {
+                    self.start_update_check(ctx, true);
+                }
             } else if event.id == id_logs {
                 logger::open_log_file();
             } else if event.id == id_quit {
@@ -947,17 +1502,304 @@ impl SetupApp {
     }
 }
 
+impl SetupApp {
+    fn update_busy(&self) -> bool {
+        matches!(
+            self.update_state,
+            UpdateState::Checking | UpdateState::Installing(_)
+        )
+    }
+
+    fn set_tray_update_label(&self, text: &str) {
+        if let Some(tray) = &self.tray {
+            tray.item_update.set_text(text);
+        }
+    }
+
+    fn start_update_check(&mut self, ctx: &egui::Context, manual: bool) {
+        if self.update_busy() {
+            return;
+        }
+        self.last_update_check = Some(Instant::now());
+        self.update_state = UpdateState::Checking;
+        let (tx, rx) = mpsc::channel();
+        self.update_rx = Some(rx);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = updater::check_latest();
+            let _ = tx.send(UpdateMsg::Checked { manual, result });
+            ctx.request_repaint();
+        });
+    }
+
+    fn maybe_auto_check_updates(&mut self, ctx: &egui::Context) {
+        if !self.settings.auto_check_updates || self.update_busy() {
+            return;
+        }
+        if matches!(self.update_state, UpdateState::Available(_)) {
+            return;
+        }
+        let due = self
+            .last_update_check
+            .map(|t| t.elapsed() >= AUTO_UPDATE_INTERVAL)
+            .unwrap_or(true);
+        if due {
+            self.start_update_check(ctx, false);
+        }
+    }
+
+    fn start_update_install(&mut self, info: UpdateInfo, ctx: &egui::Context) {
+        if self.update_busy() {
+            return;
+        }
+        logger::info(&format!("Güncelleme indiriliyor: {}", info.tag));
+        self.update_state = UpdateState::Installing(info.clone());
+        self.set_tray_update_label("Güncelleme indiriliyor...");
+        let (tx, rx) = mpsc::channel();
+        self.update_rx = Some(rx);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = updater::download(&info).and_then(|p| updater::prepare_install(&p));
+            let _ = tx.send(UpdateMsg::Prepared(result));
+            ctx.request_repaint();
+        });
+    }
+
+    fn poll_update_messages(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.update_rx else {
+            return;
+        };
+        let msg = match rx.try_recv() {
+            Ok(m) => m,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.update_rx = None;
+                self.update_state =
+                    UpdateState::Failed("Güncelleme işlemi beklenmedik şekilde sonlandı.".into());
+                self.set_tray_update_label("Güncellemeleri Kontrol Et");
+                return;
+            }
+        };
+        self.update_rx = None;
+
+        match msg {
+            UpdateMsg::Checked { manual, result } => match result {
+                Ok(Some(info)) => {
+                    logger::info(&format!(
+                        "Yeni sürüm bulundu: {} ({})",
+                        info.tag, info.asset_name
+                    ));
+                    self.set_tray_update_label(&format!("Güncellemeyi Kur ({})", info.tag));
+                    self.update_state = UpdateState::Available(info);
+                }
+                Ok(None) => {
+                    logger::info("Güncelleme kontrolü: en güncel sürüm kullanılıyor.");
+                    self.set_tray_update_label("Güncellemeleri Kontrol Et");
+                    self.update_state = UpdateState::UpToDate;
+                }
+                Err(e) => {
+                    logger::error(&format!("Güncelleme kontrolü başarısız: {}", e));
+                    // Background checks fail silently (e.g. offline); manual ones show the error.
+                    self.update_state = if manual {
+                        UpdateState::Failed(e)
+                    } else {
+                        UpdateState::Idle
+                    };
+                }
+            },
+            UpdateMsg::Prepared(result) => {
+                let launched = result.and_then(|prepared| {
+                    updater::launch_installer(&prepared).map_err(|e| {
+                        updater::discard(&prepared);
+                        e
+                    })
+                });
+                match launched {
+                    Ok(()) => {
+                        logger::info("Güncelleme kurulumu başlatıldı, uygulama kapanıyor.");
+                        self.quitting = true;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    Err(e) => {
+                        logger::error(&format!("Güncelleme kurulamadı: {}", e));
+                        self.set_tray_update_label("Güncellemeleri Kontrol Et");
+                        self.update_state = UpdateState::Failed(e);
+                    }
+                }
+            }
+        }
+    }
+
+    fn render_update_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new("4. GÜNCELLEMELER")
+                        .size(11.0)
+                        .strong()
+                        .color(TEXT_SECONDARY),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let badge = match &self.update_state {
+                        UpdateState::Available(info) => {
+                            Some((format!(" {} HAZIR ", info.tag), WARN_AMBER))
+                        }
+                        UpdateState::UpToDate => Some((" GÜNCEL ".to_string(), SUCCESS_GREEN)),
+                        _ => None,
+                    };
+                    if let Some((txt, col)) = badge {
+                        ui.label(
+                            egui::RichText::new(txt)
+                                .size(10.0)
+                                .strong()
+                                .color(BG_CANVAS)
+                                .background_color(col),
+                        );
+                    }
+                });
+            });
+            ui.add_space(6.0);
+
+            if ui
+                .checkbox(
+                    &mut self.settings.auto_check_updates,
+                    "Güncellemeleri otomatik kontrol et",
+                )
+                .changed()
+            {
+                crate::settings::save(&self.settings);
+            }
+            ui.add_space(4.0);
+
+            let mut action: Option<UpdateInfo> = None;
+            let mut check_now = false;
+            let state = self.update_state.clone();
+            match &state {
+                UpdateState::Idle => {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Yüklü sürüm: v{}",
+                            updater::current_version()
+                        ))
+                        .size(11.0)
+                        .color(TEXT_MUTED),
+                    );
+                }
+                UpdateState::Checking => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(
+                            egui::RichText::new("Güncellemeler kontrol ediliyor...")
+                                .size(11.0)
+                                .color(TEXT_MUTED),
+                        );
+                    });
+                }
+                UpdateState::UpToDate => {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "En güncel sürümü kullanıyorsunuz (v{}).",
+                            updater::current_version()
+                        ))
+                        .size(11.0)
+                        .color(SUCCESS_GREEN),
+                    );
+                }
+                UpdateState::Available(info) => {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Yeni sürüm mevcut: v{} (yüklü: v{})",
+                            info.version,
+                            updater::current_version()
+                        ))
+                        .size(11.0)
+                        .color(WARN_AMBER),
+                    );
+                    if !info.notes.trim().is_empty() {
+                        egui::ScrollArea::vertical()
+                            .id_salt("update_notes_scroll")
+                            .max_height(90.0)
+                            .show(ui, |ui| {
+                                ui.label(
+                                    egui::RichText::new(info.notes.trim())
+                                        .size(10.5)
+                                        .color(TEXT_SECONDARY),
+                                );
+                            });
+                    }
+                }
+                UpdateState::Installing(info) => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{} indiriliyor ve doğrulanıyor... Tamamlanınca CraftDrop yeniden başlayacak.",
+                                info.tag
+                            ))
+                            .size(11.0)
+                            .color(TEXT_MUTED),
+                        );
+                    });
+                }
+                UpdateState::Failed(err) => {
+                    ui.label(egui::RichText::new(err).size(11.0).color(ERROR_RED));
+                }
+            }
+
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let busy = self.update_busy();
+                if let UpdateState::Available(info) = &state {
+                    let btn = egui::Button::new(
+                        egui::RichText::new(format!("Şimdi Güncelle ({})", info.tag))
+                            .strong()
+                            .color(egui::Color32::WHITE),
+                    )
+                    .fill(ACCENT_BLUE_DARK)
+                    .stroke(egui::Stroke::new(1.0_f32, ACCENT_BLUE));
+                    if ui.add_enabled(!busy, btn).clicked() {
+                        action = Some(info.clone());
+                    }
+                    if !info.html_url.is_empty() && ui.button("Sürüm Notları").clicked() {
+                        ctx.open_url(egui::OpenUrl::new_tab(&info.html_url));
+                    }
+                }
+                if ui
+                    .add_enabled(!busy, egui::Button::new("Şimdi Kontrol Et"))
+                    .clicked()
+                {
+                    check_now = true;
+                }
+            });
+
+            if let Some(info) = action {
+                self.start_update_install(info, ctx);
+            } else if check_now {
+                self.start_update_check(ctx, true);
+            }
+        });
+    }
+}
+
 impl eframe::App for SetupApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.poll_update_messages(ctx);
+        self.maybe_auto_check_updates(ctx);
+
         if self.tray.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(250));
+            let poll_ms = if self.hover_shelf_enabled && self.active_drop.is_none() {
+                80
+            } else {
+                250
+            };
+            ctx.request_repaint_after(Duration::from_millis(poll_ms));
             self.handle_tray_events(ctx);
 
-            // Hide to menu bar instead of quitting when user clicks window close button
             if !self.quitting && ctx.input(|i| i.viewport().close_requested()) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.active_drop = None;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                self.hide_shelf(ctx);
                 return;
             }
         }
@@ -973,7 +1815,7 @@ impl eframe::App for SetupApp {
             return;
         }
 
-        // Dropping files directly onto the CraftDrop window switches straight to folder picker!
+        // Check for files dropped onto either the floating Drop Shelf or the Settings window
         let dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw
                 .dropped_files
@@ -983,9 +1825,106 @@ impl eframe::App for SetupApp {
                 .collect()
         });
         if !dropped.is_empty() {
-            let mut drop_app = CraftDropApp::new(dropped);
-            drop_app.embedded_in_tray = self.tray.is_some();
-            self.active_drop = Some(drop_app);
+            let target = self.shelf_target.unwrap_or(HoverTarget::MailCraft);
+            logger::info(&format!(
+                "Pencereye/bırakma rafına {} dosya bırakıldı (hedef={:?}).",
+                dropped.len(),
+                target
+            ));
+            match target {
+                HoverTarget::MailCraft => {
+                    let mut drop_app = CraftDropApp::new(dropped);
+                    drop_app.embedded_in_tray = self.tray.is_some();
+                    self.active_drop = Some(drop_app);
+                    self.restore_normal_window(ctx, [640.0, 620.0]);
+                }
+                HoverTarget::Thunderbird | HoverTarget::Outlook => {
+                    if let Err(e) = dispatch_to_external_client(target, &dropped) {
+                        logger::error(&e);
+                    }
+                    self.hide_shelf(ctx);
+                }
+            }
+            return;
+        }
+
+        // Auto-show floating Drop Shelf when dragging a file over MailCraft, Thunderbird, or Outlook
+        if self.hover_shelf_enabled && self.tray.is_some() {
+            let drag = self.drag_watcher.poll();
+            if let Some(target) = drag.target {
+                self.shelf_mouse_up_at = None;
+                if self.shelf_target != Some(target) {
+                    logger::info(&format!(
+                        "{:?} üzerinde dosya sürükleme algılandı — bırakma alanı açılıyor.",
+                        target
+                    ));
+                    self.shelf_target = Some(target);
+                    let w = 360.0;
+                    let h = 110.0;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
+                        egui::WindowLevel::AlwaysOnTop,
+                    ));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w, h)));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(
+                        (drag.cursor_x - w * 0.5).max(12.0),
+                        (drag.cursor_y - h * 0.5).max(32.0),
+                    )));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                }
+            } else if self.shelf_target.is_some() {
+                if drag.over_self && drag.mouse_down {
+                    self.shelf_mouse_up_at = None;
+                } else if !drag.mouse_down {
+                    match self.shelf_mouse_up_at {
+                        None => self.shelf_mouse_up_at = Some(Instant::now()),
+                        Some(t) if t.elapsed() >= Duration::from_millis(350) => {
+                            self.hide_shelf(ctx);
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        if let Some(target) = self.shelf_target {
+            let border_color = match target {
+                HoverTarget::MailCraft => ACCENT_BLUE,
+                HoverTarget::Thunderbird => egui::Color32::from_rgb(139, 92, 246),
+                HoverTarget::Outlook => egui::Color32::from_rgb(20, 184, 166),
+            };
+            egui::CentralPanel::default()
+                .frame(
+                    egui::Frame::none()
+                        .fill(egui::Color32::from_rgb(18, 24, 38))
+                        .stroke(egui::Stroke::new(2.0_f32, border_color))
+                        .rounding(egui::Rounding::same(12.0))
+                        .inner_margin(egui::Margin::symmetric(16.0, 14.0)),
+                )
+                .show(ctx, |ui| {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new(target.title())
+                                .size(15.0)
+                                .strong()
+                                .color(egui::Color32::WHITE),
+                        );
+                        ui.add_space(6.0);
+                        ui.label(
+                            egui::RichText::new(target.subtitle())
+                                .size(11.0)
+                                .color(egui::Color32::from_rgb(191, 219, 254)),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new("CraftDrop • Hızlı Bırakma Alanı")
+                                .size(10.0)
+                                .color(TEXT_MUTED),
+                        );
+                    });
+                });
             return;
         }
 
@@ -998,165 +1937,229 @@ impl eframe::App for SetupApp {
             return;
         }
 
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading(format!("CraftDrop v{}", env!("CARGO_PKG_VERSION")));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Dosya Seç ve Aktar...").clicked() {
-                        self.pick_files_and_drop(ctx);
-                    }
-                });
-            });
-            ui.label("PDF ve dosyaları e-posta göndermeden doğrudan MailCraft klasörlerine aktarın.");
-            ui.add_space(8.0);
-
-            // 1. OS Right-click integration
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.set_width(ui.available_width());
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::none()
+                    .fill(BG_CANVAS)
+                    .inner_margin(egui::Margin::symmetric(16.0, 14.0)),
+            )
+            .show(ctx, |ui| {
+              egui::ScrollArea::vertical()
+                .id_salt("setup_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                // Header + Primary CTA
                 ui.horizontal(|ui| {
-                    ui.strong("1. Sağ Tık Menü Entegrasyonu:");
-                    if self.installed {
+                    ui.vertical(|ui| {
                         ui.label(
-                            egui::RichText::new("Kurulu ✓")
+                            egui::RichText::new(format!("CraftDrop  v{}", env!("CARGO_PKG_VERSION")))
+                                .size(17.0)
                                 .strong()
-                                .color(egui::Color32::from_rgb(22, 163, 74)),
+                                .color(egui::Color32::WHITE),
                         );
-                    } else {
                         ui.label(
-                            egui::RichText::new("Kurulu değil")
-                                .color(egui::Color32::from_rgb(217, 119, 6)),
+                            egui::RichText::new(
+                                "Dosyaları mail göndermeden MailCraft klasörlerine aktarın",
+                            )
+                            .size(11.0)
+                            .color(TEXT_MUTED),
                         );
-                    }
-                });
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    let install_label = if self.installed {
-                        "Yeniden Kur / Güncelle"
-                    } else {
-                        "Sağ Tık Menüsünü Kur"
-                    };
-                    if ui.button(install_label).clicked() {
-                        let res = crate::install::install();
-                        self.installed = crate::install::is_installed();
-                        self.install_status = Some(res);
-                    }
-                    if self.installed && ui.button("Kaldır").clicked() {
-                        let res = crate::install::uninstall();
-                        self.installed = crate::install::is_installed();
-                        self.install_status = Some(res);
-                    }
-                });
-                if let Some(res) = &self.install_status {
-                    ui.add_space(4.0);
-                    match res {
-                        Ok(msg) => {
-                            ui.label(
-                                egui::RichText::new(msg)
-                                    .small()
-                                    .color(egui::Color32::from_rgb(22, 163, 74)),
-                            );
-                        }
-                        Err(err) => {
-                            ui.label(
-                                egui::RichText::new(err)
-                                    .small()
-                                    .color(egui::Color32::from_rgb(239, 68, 68)),
-                            );
-                        }
-                    }
-                }
-            });
-
-            ui.add_space(8.0);
-
-            // 2. Startup & Menu Bar settings + Logs
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.strong("2. Program Ayarları & Günlükler");
-                ui.add_space(4.0);
-                let mut autostart = self.autostart;
-                if ui
-                    .checkbox(&mut autostart, "Bilgisayar açılışında menü çubuğunda başlat")
-                    .changed()
-                {
-                    let res = crate::install::set_autostart(autostart);
-                    self.autostart = crate::install::is_autostart_enabled();
-                    self.autostart_status = Some(res);
-                }
-                if let Some(res) = &self.autostart_status {
-                    match res {
-                        Ok(msg) => {
-                            ui.label(
-                                egui::RichText::new(msg)
-                                    .small()
-                                    .color(egui::Color32::from_rgb(22, 163, 74)),
-                            );
-                        }
-                        Err(err) => {
-                            ui.label(
-                                egui::RichText::new(err)
-                                    .small()
-                                    .color(egui::Color32::from_rgb(239, 68, 68)),
-                            );
-                        }
-                    }
-                }
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Log Dosyasını Aç").clicked() {
-                        logger::open_log_file();
-                    }
-                    ui.label(
-                        egui::RichText::new(logger::log_file_path().to_string_lossy().as_ref())
-                            .small()
-                            .color(egui::Color32::GRAY),
-                    );
-                });
-            });
-
-            ui.add_space(8.0);
-
-            // 3. MailCraft connection check
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.strong("3. MailCraft Bağlantı Durumu");
+                    });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Tekrar Test Et").clicked() {
-                            self.test_connection();
+                        let btn = egui::Button::new(
+                            egui::RichText::new("Dosya Seç ve Aktar...")
+                                .strong()
+                                .color(egui::Color32::WHITE),
+                        )
+                        .fill(ACCENT_BLUE_DARK)
+                        .stroke(egui::Stroke::new(1.0_f32, ACCENT_BLUE))
+                        .min_size(egui::vec2(175.0, 32.0));
+                        if ui.add(btn).clicked() {
+                            self.pick_files_and_drop(ctx);
                         }
                     });
                 });
-                ui.add_space(6.0);
-                match &self.connection_status {
-                    Some(Ok(msg)) => {
-                        ui.label(
-                            egui::RichText::new(msg)
-                                .small()
-                                .color(egui::Color32::from_rgb(22, 163, 74)),
-                        );
-                    }
-                    Some(Err(err)) => {
-                        ui.label(
-                            egui::RichText::new(err)
-                                .small()
-                                .color(egui::Color32::from_rgb(239, 68, 68)),
-                        );
-                    }
-                    None => {
-                        ui.label("Kontrol ediliyor...");
-                    }
-                }
-            });
 
-            ui.add_space(8.0);
-            ui.label(
-                egui::RichText::new(
-                    "İpucu: Menü çubuğundaki simgeden, Finder sağ tık menüsünden veya dosyaları bu pencereye sürükleyip bırakarak aktarabilirsiniz.",
-                )
-                .small()
-                .color(egui::Color32::GRAY),
-            );
-        });
+                ui.add_space(10.0);
+
+                // Dropzone banner
+                egui::Frame::none()
+                    .fill(egui::Color32::from_rgba_unmultiplied(37, 99, 235, 22))
+                    .stroke(egui::Stroke::new(
+                        1.0_f32,
+                        egui::Color32::from_rgba_unmultiplied(59, 130, 246, 110),
+                    ))
+                    .rounding(egui::Rounding::same(8.0))
+                    .inner_margin(egui::Margin::symmetric(12.0, 10.0))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.vertical_centered(|ui| {
+                            ui.label(
+                                egui::RichText::new(
+                                    "PDF veya dosyaları doğrudan bu pencereye sürükleyip bırakabilirsiniz",
+                                )
+                                .size(11.5)
+                                .color(egui::Color32::from_rgb(147, 197, 253)),
+                            );
+                        });
+                    });
+
+                ui.add_space(10.0);
+
+                // 1. OS Right-click integration card
+                card_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("1. SAĞ TIK ENTEGRASYONU")
+                                .size(11.0)
+                                .strong()
+                                .color(TEXT_SECONDARY),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let (txt, col) = if self.installed {
+                                (" KURULU ", SUCCESS_GREEN)
+                            } else {
+                                (" KURULU DEĞİL ", WARN_AMBER)
+                            };
+                            ui.label(
+                                egui::RichText::new(txt)
+                                    .size(10.0)
+                                    .strong()
+                                    .color(BG_CANVAS)
+                                    .background_color(col),
+                            );
+                        });
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        let install_label = if self.installed {
+                            "Yeniden Kur / Güncelle"
+                        } else {
+                            "Sağ Tık Menüsünü Kur"
+                        };
+                        if ui.button(install_label).clicked() {
+                            let res = crate::install::install();
+                            self.installed = crate::install::is_installed();
+                            self.install_status = Some(res);
+                        }
+                        if self.installed && ui.button("Kaldır").clicked() {
+                            let res = crate::install::uninstall();
+                            self.installed = crate::install::is_installed();
+                            self.install_status = Some(res);
+                        }
+                    });
+                    if let Some(res) = &self.install_status {
+                        ui.add_space(4.0);
+                        match res {
+                            Ok(msg) => {
+                                ui.label(egui::RichText::new(msg).size(11.0).color(SUCCESS_GREEN));
+                            }
+                            Err(err) => {
+                                ui.label(egui::RichText::new(err).size(11.0).color(ERROR_RED));
+                            }
+                        }
+                    }
+                });
+
+                ui.add_space(8.0);
+
+                // 2. Startup & Logs card
+                card_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        egui::RichText::new("2. PROGRAM AYARLARI & GÜNLÜKLER")
+                            .size(11.0)
+                            .strong()
+                            .color(TEXT_SECONDARY),
+                    );
+                    ui.add_space(6.0);
+                    let mut autostart = self.autostart;
+                    if ui
+                        .checkbox(&mut autostart, "Bilgisayar açılışında menü çubuğunda başlat")
+                        .changed()
+                    {
+                        let res = crate::install::set_autostart(autostart);
+                        self.autostart = crate::install::is_autostart_enabled();
+                        self.autostart_status = Some(res);
+                    }
+                    if ui
+                        .checkbox(
+                            &mut self.hover_shelf_enabled,
+                            "MailCraft / Thunderbird / Outlook üzerine sürüklenince bırakma alanını aç",
+                        )
+                        .changed()
+                    {
+                        self.settings.hover_shelf_enabled = self.hover_shelf_enabled;
+                        crate::settings::save(&self.settings);
+                    }
+                    if let Some(res) = &self.autostart_status {
+                        match res {
+                            Ok(msg) => {
+                                ui.label(egui::RichText::new(msg).size(11.0).color(SUCCESS_GREEN));
+                            }
+                            Err(err) => {
+                                ui.label(egui::RichText::new(err).size(11.0).color(ERROR_RED));
+                            }
+                        }
+                    }
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Log Dosyasını Aç").clicked() {
+                            logger::open_log_file();
+                        }
+                        ui.label(
+                            egui::RichText::new(logger::log_file_path().to_string_lossy().as_ref())
+                                .size(10.5)
+                                .color(TEXT_MUTED),
+                        );
+                    });
+                });
+
+                ui.add_space(8.0);
+
+                // 3. MailCraft connection card
+                card_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("3. MAILCRAFT BAĞLANTISI")
+                                .size(11.0)
+                                .strong()
+                                .color(TEXT_SECONDARY),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("Tekrar Test Et").clicked() {
+                                self.test_connection();
+                            }
+                        });
+                    });
+                    ui.add_space(6.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("setup_conn_scroll")
+                        .max_height(110.0)
+                        .show(ui, |ui| match &self.connection_status {
+                            Some(Ok(msg)) => {
+                                ui.label(egui::RichText::new(msg).size(11.0).color(SUCCESS_GREEN));
+                            }
+                            Some(Err(err)) => {
+                                ui.label(egui::RichText::new(err).size(11.0).color(ERROR_RED));
+                            }
+                            None => {
+                                ui.label(
+                                    egui::RichText::new("Kontrol ediliyor...")
+                                        .size(11.0)
+                                        .color(TEXT_MUTED),
+                                );
+                            }
+                        });
+                });
+
+                ui.add_space(8.0);
+
+                // 4. Auto-update card
+                self.render_update_card(ui, ctx);
+                });
+            });
     }
 }

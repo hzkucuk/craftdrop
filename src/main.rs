@@ -1,10 +1,13 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod drag_watch;
 mod eml;
 mod gui;
 mod install;
 mod logger;
 mod mailcraft;
+mod settings;
+mod updater;
 
 use clap::{Parser, Subcommand};
 use eml::{build_eml_files, BundleMode};
@@ -59,6 +62,15 @@ enum Commands {
     Install,
     /// Remove OS right-click integration
     Uninstall,
+    /// Check GitHub for a newer release and install it
+    Update {
+        /// Only check, do not download
+        #[arg(long)]
+        check: bool,
+        /// Download and verify the installer, but do not install it
+        #[arg(long)]
+        verify_only: bool,
+    },
 }
 
 fn main() -> ExitCode {
@@ -93,7 +105,59 @@ fn main() -> ExitCode {
             }
         },
         Some(Commands::Accounts) => run_list_accounts(),
+        Some(Commands::Update { check, verify_only }) => run_update_cli(check, verify_only),
         None => run_drop(cli),
+    }
+}
+
+fn run_update_cli(check_only: bool, verify_only: bool) -> ExitCode {
+    println!("Yüklü sürüm: v{}", updater::current_version());
+    let info = match updater::check_latest() {
+        Ok(Some(info)) => info,
+        Ok(None) => {
+            println!("En güncel sürümü kullanıyorsunuz.");
+            return ExitCode::SUCCESS;
+        }
+        Err(e) => {
+            eprintln!("Hata: {}", e);
+            return ExitCode::FAILURE;
+        }
+    };
+    println!(
+        "Yeni sürüm bulundu: {} ({}, {} bayt)",
+        info.tag, info.asset_name, info.asset_size
+    );
+    if check_only {
+        return ExitCode::SUCCESS;
+    }
+
+    println!("İndiriliyor ve doğrulanıyor...");
+    let prepared = match updater::download(&info).and_then(|p| updater::prepare_install(&p)) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("Hata: {}", e);
+            return ExitCode::FAILURE;
+        }
+    };
+
+    if verify_only {
+        println!(
+            "İndirme ve imza doğrulaması başarılı: {}",
+            prepared.installer.display()
+        );
+        updater::discard(&prepared);
+        return ExitCode::SUCCESS;
+    }
+
+    match updater::launch_installer(&prepared) {
+        Ok(()) => {
+            println!("Kurulum başlatıldı; CraftDrop birkaç saniye içinde yeniden açılacak.");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("Hata: {}", e);
+            ExitCode::FAILURE
+        }
     }
 }
 

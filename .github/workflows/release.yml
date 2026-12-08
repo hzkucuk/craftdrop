@@ -54,4 +54,3 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: dist/CraftDrop-Setup-${{ steps.ver.outputs.version }}-x86_64.exe
-          generate_release_notes: true
