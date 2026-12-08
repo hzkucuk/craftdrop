@@ -1297,11 +1297,59 @@ fn native_window_handle(_cc: &eframe::CreationContext<'_>) -> Option<isize> {
     None
 }
 
+const APP_SUMMARY: &str = "Dosyaları MailCraft klasörlerine aktarır";
+const PROJECT_URL: &str = "https://github.com/hzkucuk/craftdrop";
+const UPDATE_LABEL_IDLE: &str = "Güncellemeleri Kontrol Et";
+
+/// Newest release found by the background checker, readable from any thread.
+static AVAILABLE_UPDATE_TAG: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+thread_local! {
+    /// The tray's update menu item. Menu items are not `Send`, so it lives on
+    /// the UI thread, where the tray event handlers also run.
+    static TRAY_UPDATE_ITEM: std::cell::RefCell<Option<MenuItem>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Shows a found update in the tray menu even while the window is hidden
+/// (Windows runs no egui frames then). Leaves other states, such as
+/// "downloading", untouched.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn refresh_tray_update_label() {
+    let tag = AVAILABLE_UPDATE_TAG.lock().ok().and_then(|g| g.clone());
+    if let Some(tag) = tag {
+        TRAY_UPDATE_ITEM.with(|slot| {
+            if let Some(item) = slot.borrow().as_ref() {
+                if item.text() == UPDATE_LABEL_IDLE {
+                    item.set_text(format!("Güncellemeyi Kur ({})", tag));
+                }
+            }
+        });
+    }
+}
+
+fn open_url(url: &str) {
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let _ = url;
+}
+
 fn install_tray_handlers(
     tx: mpsc::Sender<TrayAction>,
     ctx: egui::Context,
     hwnd: Option<isize>,
     id_logs: MenuId,
+    id_about: MenuId,
 ) {
     let wake = std::sync::Arc::new(move || {
         #[cfg(target_os = "windows")]
@@ -1321,12 +1369,18 @@ fn install_tray_handlers(
             logger::open_log_file();
             return;
         }
+        if event.id == id_about {
+            open_url(PROJECT_URL);
+            return;
+        }
         let _ = menu_tx.send(TrayAction::Menu(event.id));
         menu_wake();
     }));
 
     #[cfg(target_os = "windows")]
     TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
+        // Runs on the UI thread before the menu opens (hover / click).
+        refresh_tray_update_label();
         if let TrayIconEvent::Click {
             button: tray_icon::MouseButton::Left,
             button_state: tray_icon::MouseButtonState::Up,
@@ -1350,29 +1404,45 @@ fn create_tray(ctx: &egui::Context, hwnd: Option<isize>) -> Option<TrayState> {
         }
     };
 
+    // Disabled header rows: what the program is and which version is running.
+    let item_title = MenuItem::new(format!("CraftDrop v{}", env!("CARGO_PKG_VERSION")), false, None);
+    let item_desc = MenuItem::new(APP_SUMMARY, false, None);
     let item_pick = MenuItem::new("Dosya Seç ve Aktar...", true, None);
     let item_settings = MenuItem::new("Ayarlar ve Durum", true, None);
+    let item_update = MenuItem::new(UPDATE_LABEL_IDLE, true, None);
     let item_logs = MenuItem::new("Log Dosyasını Aç", true, None);
-    let item_update = MenuItem::new("Güncellemeleri Kontrol Et", true, None);
+    let item_about = MenuItem::new("Hakkında (GitHub sayfası)", true, None);
     let item_quit = MenuItem::new("Çıkış", true, None);
 
     let id_pick = item_pick.id().clone();
     let id_settings = item_settings.id().clone();
     let id_logs = item_logs.id().clone();
+    let id_about = item_about.id().clone();
     let id_update = item_update.id().clone();
     let id_quit = item_quit.id().clone();
 
     let menu = Menu::new();
+    let _ = menu.append(&item_title);
+    let _ = menu.append(&item_desc);
+    let _ = menu.append(&PredefinedMenuItem::separator());
     let _ = menu.append(&item_pick);
     let _ = menu.append(&item_settings);
-    let _ = menu.append(&item_logs);
+    let _ = menu.append(&PredefinedMenuItem::separator());
     let _ = menu.append(&item_update);
+    let _ = menu.append(&item_logs);
+    let _ = menu.append(&item_about);
     let _ = menu.append(&PredefinedMenuItem::separator());
     let _ = menu.append(&item_quit);
 
+    TRAY_UPDATE_ITEM.with(|slot| *slot.borrow_mut() = Some(item_update.clone()));
+
     let mut builder = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
-        .with_tooltip("CraftDrop — MailCraft Klasörüne Aktar")
+        .with_tooltip(format!(
+            "CraftDrop v{} — {}",
+            env!("CARGO_PKG_VERSION"),
+            APP_SUMMARY.to_lowercase()
+        ))
         .with_icon(icon);
 
     #[cfg(target_os = "macos")]
@@ -1389,7 +1459,7 @@ fn create_tray(ctx: &egui::Context, hwnd: Option<isize>) -> Option<TrayState> {
         Ok(tray) => {
             logger::info("Menü çubuğu / sistem tepsisi ikonu oluşturuldu.");
             let (tx, events) = mpsc::channel();
-            install_tray_handlers(tx, ctx.clone(), hwnd, id_logs);
+            install_tray_handlers(tx, ctx.clone(), hwnd, id_logs, id_about);
             Some(TrayState {
                 _tray: tray,
                 item_update,
@@ -1423,14 +1493,69 @@ pub fn run_setup_gui(start_hidden: bool) -> Result<(), String> {
         Box::new(move |cc| {
             apply_pro_theme(&cc.egui_ctx);
             let tray = create_tray(&cc.egui_ctx, native_window_handle(cc));
-            Ok(Box::new(SetupApp::new(tray)))
+            Ok(Box::new(SetupApp::new(tray, &cc.egui_ctx)))
         }),
     )
     .map_err(|e| format!("Kurulum penceresi açılamadı: {}", e))
 }
 
-/// How often the background auto-update check runs while the app stays open.
+/// Background update check timing.
+const AUTO_UPDATE_FIRST_DELAY: Duration = Duration::from_secs(5);
 const AUTO_UPDATE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+const AUTO_UPDATE_RETRY: Duration = Duration::from_secs(10 * 60);
+const AUTO_UPDATE_DISABLED_POLL: Duration = Duration::from_secs(60);
+
+type CheckResult = Result<Option<UpdateInfo>, String>;
+
+/// Checks for updates on its own thread, independent of the UI: on Windows a
+/// hidden window runs no frames, so a UI-driven timer would never fire there.
+/// The first check waits a few seconds for the network; failures retry sooner.
+fn spawn_auto_updater(
+    ctx: egui::Context,
+    enabled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> mpsc::Receiver<CheckResult> {
+    use std::sync::atomic::Ordering;
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        std::thread::sleep(AUTO_UPDATE_FIRST_DELAY);
+        loop {
+            if !enabled.load(Ordering::Relaxed) {
+                std::thread::sleep(AUTO_UPDATE_DISABLED_POLL);
+                continue;
+            }
+            let result = updater::check_latest();
+            let wait = match &result {
+                Ok(Some(info)) => {
+                    logger::info(&format!(
+                        "Yeni sürüm bulundu: {} ({})",
+                        info.tag, info.asset_name
+                    ));
+                    if let Ok(mut tag) = AVAILABLE_UPDATE_TAG.lock() {
+                        *tag = Some(info.tag.clone());
+                    }
+                    AUTO_UPDATE_INTERVAL
+                }
+                Ok(None) => {
+                    logger::info("Güncelleme kontrolü: en güncel sürüm kullanılıyor.");
+                    AUTO_UPDATE_INTERVAL
+                }
+                Err(e) => {
+                    logger::error(&format!(
+                        "Güncelleme kontrolü başarısız, 10 dakika sonra tekrar denenecek: {}",
+                        e
+                    ));
+                    AUTO_UPDATE_RETRY
+                }
+            };
+            if tx.send(result).is_err() {
+                break;
+            }
+            ctx.request_repaint();
+            std::thread::sleep(wait);
+        }
+    });
+    rx
+}
 
 #[derive(Debug, Clone)]
 enum UpdateState {
@@ -1466,12 +1591,17 @@ struct SetupApp {
     settings: Settings,
     update_state: UpdateState,
     update_rx: Option<mpsc::Receiver<UpdateMsg>>,
-    last_update_check: Option<Instant>,
+    auto_update_rx: mpsc::Receiver<CheckResult>,
+    auto_update_enabled: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl SetupApp {
-    fn new(tray: Option<TrayState>) -> Self {
+    fn new(tray: Option<TrayState>, ctx: &egui::Context) -> Self {
         let settings = crate::settings::load();
+        let auto_update_enabled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+            settings.auto_check_updates,
+        ));
+        let auto_update_rx = spawn_auto_updater(ctx.clone(), auto_update_enabled.clone());
         let mut app = Self {
             tray,
             drag_watcher: DragWatcher::new(),
@@ -1479,7 +1609,8 @@ impl SetupApp {
             settings,
             update_state: UpdateState::Idle,
             update_rx: None,
-            last_update_check: None,
+            auto_update_rx,
+            auto_update_enabled,
             shelf_target: None,
             shelf_mouse_up_at: None,
             installed: crate::install::is_installed(),
@@ -1626,7 +1757,6 @@ impl SetupApp {
         if self.update_busy() {
             return;
         }
-        self.last_update_check = Some(Instant::now());
         self.update_state = UpdateState::Checking;
         let (tx, rx) = mpsc::channel();
         self.update_rx = Some(rx);
@@ -1638,19 +1768,26 @@ impl SetupApp {
         });
     }
 
-    fn maybe_auto_check_updates(&mut self, ctx: &egui::Context) {
-        if !self.settings.auto_check_updates || self.update_busy() {
-            return;
-        }
-        if matches!(self.update_state, UpdateState::Available(_)) {
-            return;
-        }
-        let due = self
-            .last_update_check
-            .map(|t| t.elapsed() >= AUTO_UPDATE_INTERVAL)
-            .unwrap_or(true);
-        if due {
-            self.start_update_check(ctx, false);
+    /// Applies results from the background checker (already logged there).
+    fn poll_auto_updates(&mut self) {
+        let results: Vec<CheckResult> = self.auto_update_rx.try_iter().collect();
+        for result in results {
+            if self.update_busy() {
+                continue;
+            }
+            match result {
+                Ok(Some(info)) => {
+                    self.set_tray_update_label(&format!("Güncellemeyi Kur ({})", info.tag));
+                    self.update_state = UpdateState::Available(info);
+                }
+                Ok(None) => {
+                    if !matches!(self.update_state, UpdateState::Available(_)) {
+                        self.update_state = UpdateState::UpToDate;
+                    }
+                }
+                // Offline etc.: stay quiet, the checker retries on its own.
+                Err(_) => {}
+            }
         }
     }
 
@@ -1682,7 +1819,7 @@ impl SetupApp {
                 self.update_rx = None;
                 self.update_state =
                     UpdateState::Failed("Güncelleme işlemi beklenmedik şekilde sonlandı.".into());
-                self.set_tray_update_label("Güncellemeleri Kontrol Et");
+                self.set_tray_update_label(UPDATE_LABEL_IDLE);
                 return;
             }
         };
@@ -1695,12 +1832,15 @@ impl SetupApp {
                         "Yeni sürüm bulundu: {} ({})",
                         info.tag, info.asset_name
                     ));
+                    if let Ok(mut tag) = AVAILABLE_UPDATE_TAG.lock() {
+                        *tag = Some(info.tag.clone());
+                    }
                     self.set_tray_update_label(&format!("Güncellemeyi Kur ({})", info.tag));
                     self.update_state = UpdateState::Available(info);
                 }
                 Ok(None) => {
                     logger::info("Güncelleme kontrolü: en güncel sürüm kullanılıyor.");
-                    self.set_tray_update_label("Güncellemeleri Kontrol Et");
+                    self.set_tray_update_label(UPDATE_LABEL_IDLE);
                     self.update_state = UpdateState::UpToDate;
                 }
                 Err(e) => {
@@ -1728,7 +1868,7 @@ impl SetupApp {
                     }
                     Err(e) => {
                         logger::error(&format!("Güncelleme kurulamadı: {}", e));
-                        self.set_tray_update_label("Güncellemeleri Kontrol Et");
+                        self.set_tray_update_label(UPDATE_LABEL_IDLE);
                         self.update_state = UpdateState::Failed(e);
                     }
                 }
@@ -1774,6 +1914,10 @@ impl SetupApp {
                 )
                 .changed()
             {
+                self.auto_update_enabled.store(
+                    self.settings.auto_check_updates,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
                 crate::settings::save(&self.settings);
             }
             ui.add_space(4.0);
@@ -1890,8 +2034,8 @@ impl SetupApp {
 
 impl eframe::App for SetupApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.poll_auto_updates();
         self.poll_update_messages(ctx);
-        self.maybe_auto_check_updates(ctx);
 
         if self.tray.is_some() {
             let poll_ms = if self.hover_shelf_enabled && self.active_drop.is_none() {

@@ -29,6 +29,7 @@ pub struct UpdateInfo {
 pub struct PreparedUpdate {
     pub installer: PathBuf,
     /// macOS: mounted, signature-verified DMG volume.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub mount_point: Option<PathBuf>,
 }
 
